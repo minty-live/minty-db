@@ -3478,4 +3478,38 @@ ALTER TABLE ai_policy
   ADD COLUMN cycle_tokens INTEGER NULL,
   ADD CONSTRAINT ck_ai_policy_cycle_tokens CHECK (cycle_tokens IS NULL OR cycle_tokens > 0);
 
+-- ai_grant / ai_read / ai_policy: the AI allowance in Hong Kong dollars (the user, 2026-12-02). AI is
+-- no longer its own product: each company's allowance comes with its subscription and is never
+-- billed - one HKD grant for its module trial (ending with the trial), then one per billing period
+-- while it pays (the first prorated like billing), both source 'cycle' with hkd_total. ai_policy.
+-- cycle_hkd is that size (NULL = none); hkd_per_usd turns a read's USD estimated_cost into the HKD
+-- it is charged (Google's own rate for the HKD billing account), and ai_read.cost_hkd keeps that HKD
+-- cost as it was when the read finished, so a later rate change never alters past use. 'credit' is an
+-- HKD allowance Minty support gives by hand (no expiry, used after the period's). A grant caps tokens,
+-- reads, HKD or any of them. default_grant (the 2026-11-27 AI trial) and cycle_tokens are no longer
+-- read: the 'trial' rows given before stay and are still charged.
+ALTER TABLE ai_grant
+  ADD COLUMN hkd_total NUMERIC(10,2) NULL,
+  DROP CONSTRAINT ck_ai_grant_caps,
+  ADD CONSTRAINT ck_ai_grant_caps CHECK (tokens_total IS NOT NULL OR reads_total IS NOT NULL OR hkd_total IS NOT NULL),
+  ADD CONSTRAINT ck_ai_grant_hkd  CHECK (hkd_total IS NULL OR hkd_total > 0),
+  DROP CONSTRAINT ck_ai_grant_source,
+  ADD CONSTRAINT ck_ai_grant_source CHECK (source IN ('default', 'manual', 'trial', 'cycle', 'credit'));
+ALTER TABLE ai_read
+  ADD COLUMN cost_hkd NUMERIC(12,6) NULL,
+  ADD CONSTRAINT ck_ai_read_cost_hkd CHECK (cost_hkd IS NULL OR cost_hkd >= 0);
+ALTER TABLE ai_policy
+  ADD COLUMN cycle_hkd   NUMERIC(10,2) NULL,
+  ADD COLUMN hkd_per_usd NUMERIC(10,4) NOT NULL DEFAULT 7.8455,
+  ADD CONSTRAINT ck_ai_policy_cycle_hkd   CHECK (cycle_hkd IS NULL OR cycle_hkd > 0),
+  ADD CONSTRAINT ck_ai_policy_hkd_per_usd CHECK (hkd_per_usd > 0);
+
+-- ai_policy.user_reads_per_minute (the user, 2026-12-02): one person's reads a model answered (and
+-- reads in flight) in any rolling minute - receipts and invoices together, every company - at most
+-- this many; NULL = no cap. idx_ai_read_user_created is that count's index.
+ALTER TABLE ai_policy
+  ADD COLUMN user_reads_per_minute INTEGER NULL DEFAULT 10,
+  ADD CONSTRAINT ck_ai_policy_user_rate CHECK (user_reads_per_minute IS NULL OR user_reads_per_minute > 0);
+CREATE INDEX idx_ai_read_user_created ON ai_read (user_id, created_at);
+
 RESET search_path;

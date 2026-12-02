@@ -1256,6 +1256,10 @@ def test_the_ai_patch_matches_a_fresh_build_seeds_the_policy_and_its_down_patch_
         assert prices.returncode == 0, prices.stdout + prices.stderr
         cycles = _run_cli("patch", str(CYCLES_PATCH), "--apply", database_url=url)  # 2026-11-27
         assert cycles.returncode == 0, cycles.stdout + cycles.stderr
+        hkd = _run_cli("patch", str(HKD_PATCH), "--apply", database_url=url)  # 2026-12-02
+        assert hkd.returncode == 0, hkd.stdout + hkd.stderr
+        rate = _run_cli("patch", str(RATE_PATCH), "--apply", database_url=url)  # 2026-12-02
+        assert rate.returncode == 0, rate.stdout + rate.stderr
         got = _catalogue(conn)
         diff = {k: (expected[k] - got[k], got[k] - expected[k]) for k in expected if expected[k] != got[k]}
         assert not diff, diff
@@ -2056,10 +2060,19 @@ def test_the_ai_cycles_patch_matches_a_fresh_build_and_holds_one_trial_and_one_g
         assert _run_cli("migrate", "--baseline", database_url=url).returncode == 0
         expected = _catalogue(conn)
 
+        # the 2026-12-02 HKD patch rewrites ck_ai_grant_source on top of this one: off first, back after
+        rate_off = _run_cli("patch", str(RATE_DOWN), "--apply", database_url=url)
+        assert rate_off.returncode == 0, rate_off.stdout + rate_off.stderr
+        later = _run_cli("patch", str(HKD_DOWN), "--apply", database_url=url)
+        assert later.returncode == 0, later.stdout + later.stderr
         down = _run_cli("patch", str(CYCLES_DOWN), "--apply", database_url=url)
         assert down.returncode == 0, down.stdout + down.stderr
         done = _run_cli("patch", str(CYCLES_PATCH), "--apply", database_url=url)
         assert done.returncode == 0 and "APPLIED" in done.stdout, done.stdout + done.stderr
+        hkd = _run_cli("patch", str(HKD_PATCH), "--apply", database_url=url)
+        assert hkd.returncode == 0, hkd.stdout + hkd.stderr
+        rate_on = _run_cli("patch", str(RATE_PATCH), "--apply", database_url=url)
+        assert rate_on.returncode == 0, rate_on.stdout + rate_on.stderr
         got = _catalogue(conn)
         diff = {k: (expected[k] - got[k], got[k] - expected[k]) for k in expected if expected[k] != got[k]}
         assert not diff, diff
@@ -2165,6 +2178,142 @@ def test_the_trial_reset_gives_every_open_company_one_fresh_trial_and_ends_the_o
         assert again.returncode == 0, again.stdout + again.stderr
         cur.execute("SELECT count(*) FROM ai_grant WHERE source = 'trial'")
         assert cur.fetchone()[0] == 2
+        conn.close()
+    finally:
+        pg.drop_database(name)
+
+
+HKD_PATCH = ROOT / "minty_db" / "schema" / "patches" / "2026-12-02_ai_hkd_allowance.sql"
+HKD_DOWN = ROOT / "minty_db" / "schema" / "patches" / "2026-12-02_ai_hkd_allowance_down.sql"
+HKD_POLICY = ROOT / "minty_db" / "schema" / "patches" / "2026-12-02_ai_hkd_policy.sql"
+RATE_PATCH = ROOT / "minty_db" / "schema" / "patches" / "2026-12-02_ai_user_rate.sql"
+RATE_DOWN = ROOT / "minty_db" / "schema" / "patches" / "2026-12-02_ai_user_rate_down.sql"
+
+
+@postgres_only
+def test_the_ai_hkd_patch_matches_a_fresh_build_and_the_policy_patch_sets_hkd_20():
+    """2026-12-02 (the user): the AI allowance in HKD - ai_grant.hkd_total and 'credit', ai_read.cost_hkd,
+    ai_policy.cycle_hkd and hkd_per_usd. Down then up lands on a fresh build; the down stops while an
+    HKD grant exists; a second run stops at its guard. The policy patch sets HKD 20, no AI trial and no
+    token-sized period grant, and leaves every grant as it was."""
+    import uuid
+    from decimal import Decimal
+
+    import psycopg
+
+    from minty_db.testing import pg
+
+    base = os.environ.get("MINTY_TEST_PG_DBNAME", "minty_test")
+    name = f"{base}_ai_hkd"
+    try:
+        built = pg.build(name)
+        conn = pg.connect(built.uri)
+        conn.autocommit = True
+        cur = conn.cursor()
+        cur.execute("SET search_path = pettycashv3")
+        url = built.uri + "?schema=pettycashv3"
+        assert _run_cli("migrate", "--baseline", database_url=url).returncode == 0
+        expected = _catalogue(conn)
+
+        rate_off = _run_cli("patch", str(RATE_DOWN), "--apply", database_url=url)  # on top of this one
+        assert rate_off.returncode == 0, rate_off.stdout + rate_off.stderr
+        down = _run_cli("patch", str(HKD_DOWN), "--apply", database_url=url)
+        assert down.returncode == 0, down.stdout + down.stderr
+        done = _run_cli("patch", str(HKD_PATCH), "--apply", database_url=url)
+        assert done.returncode == 0 and "APPLIED" in done.stdout, done.stdout + done.stderr
+        rate_on = _run_cli("patch", str(RATE_PATCH), "--apply", database_url=url)
+        assert rate_on.returncode == 0, rate_on.stdout + rate_on.stderr
+        got = _catalogue(conn)
+        diff = {k: (expected[k] - got[k], got[k] - expected[k]) for k in expected if expected[k] != got[k]}
+        assert not diff, diff
+
+        company = uuid.uuid4()
+        cur.execute("INSERT INTO entities (id, name) VALUES (%s, 'Shop')", (company,))
+        grant = (
+            "INSERT INTO ai_grant (entity_id, tokens_total, hkd_total, expires_at, source) VALUES (%s, %s, %s, %s, %s)"
+        )
+        cur.execute(grant, (company, 280000, None, "2026-12-27T00:00:00Z", "trial"))
+        cur.execute(grant, (company, None, "20.00", "2027-01-01T00:00:00Z", "cycle"))
+        cur.execute(grant, (company, None, "5.50", None, "credit"))
+        with pytest.raises(psycopg.errors.CheckViolation):  # a grant must cap something
+            cur.execute(grant, (company, None, None, None, "credit"))
+        with pytest.raises(psycopg.errors.CheckViolation):
+            cur.execute(grant, (company, None, "0", None, "credit"))
+        cur.execute(
+            "INSERT INTO ai_read (entity_id, module, status, cost_hkd) VALUES (%s, 'petty_cash', 'ok', 0.012)",
+            (company,),
+        )
+        with pytest.raises(psycopg.errors.CheckViolation):
+            cur.execute("INSERT INTO ai_read (entity_id, module, cost_hkd) VALUES (%s, 'petty_cash', -1)", (company,))
+        cur.execute(
+            "INSERT INTO ai_policy (id, primary_model, default_grant, limit_rules, model_prices, cycle_tokens) "
+            "VALUES (1, 'gemini-3.5-flash-lite', '{\"tokens\": 280000, \"days\": 30}', '[]', "
+            "'{\"gemini-3.5-flash-lite\": {}}', 280000)"
+        )
+        cur.execute("SELECT cycle_hkd, hkd_per_usd FROM ai_policy")
+        assert cur.fetchone() == (None, Decimal("7.8455"))
+        with pytest.raises(psycopg.errors.CheckViolation):
+            cur.execute("UPDATE ai_policy SET hkd_per_usd = 0")
+        with pytest.raises(psycopg.errors.CheckViolation):
+            cur.execute("UPDATE ai_policy SET cycle_hkd = 0")
+
+        policy = _run_cli("patch", str(HKD_POLICY), "--apply", database_url=url)
+        assert policy.returncode == 0 and "APPLIED" in policy.stdout, policy.stdout + policy.stderr
+        cur.execute("SELECT default_grant, cycle_tokens, cycle_hkd FROM ai_policy")
+        assert cur.fetchone() == (None, None, Decimal("20.00"))
+        cur.execute("SELECT count(*) FROM ai_grant WHERE entity_id = %s", (company,))
+        assert cur.fetchone()[0] == 3  # grants given before stay
+
+        held = _run_cli("patch", str(HKD_DOWN), "--apply", database_url=url)
+        assert held.returncode != 0 and "still holds grants in HKD" in held.stdout + held.stderr
+        again = _run_cli("patch", str(HKD_PATCH), "--apply", database_url=url)
+        assert again.returncode != 0 and "already in this schema" in again.stdout + again.stderr
+        conn.close()
+    finally:
+        pg.drop_database(name)
+
+
+@postgres_only
+def test_the_ai_user_rate_patch_matches_a_fresh_build_and_defaults_the_policy_to_ten():
+    """2026-12-02 (the user): one person's AI reads a minute - ai_policy.user_reads_per_minute
+    (default 10, NULL = no cap, never 0) and ai_read's (user_id, created_at) index. Down then up lands
+    on a fresh build and the existing policy row takes 10; a second run stops at its guard."""
+    import psycopg
+
+    from minty_db.testing import pg
+
+    base = os.environ.get("MINTY_TEST_PG_DBNAME", "minty_test")
+    name = f"{base}_ai_rate"
+    try:
+        built = pg.build(name)
+        conn = pg.connect(built.uri)
+        conn.autocommit = True
+        cur = conn.cursor()
+        cur.execute("SET search_path = pettycashv3")
+        url = built.uri + "?schema=pettycashv3"
+        assert _run_cli("migrate", "--baseline", database_url=url).returncode == 0
+        expected = _catalogue(conn)
+
+        down = _run_cli("patch", str(RATE_DOWN), "--apply", database_url=url)
+        assert down.returncode == 0, down.stdout + down.stderr
+        cur.execute(
+            "INSERT INTO ai_policy (id, primary_model, limit_rules, model_prices) "
+            "VALUES (1, 'gemini-3.5-flash-lite', '[]', '{\"gemini-3.5-flash-lite\": {}}')"
+        )
+        done = _run_cli("patch", str(RATE_PATCH), "--apply", database_url=url)
+        assert done.returncode == 0 and "APPLIED" in done.stdout, done.stdout + done.stderr
+        got = _catalogue(conn)
+        diff = {k: (expected[k] - got[k], got[k] - expected[k]) for k in expected if expected[k] != got[k]}
+        assert not diff, diff
+
+        cur.execute("SELECT user_reads_per_minute FROM ai_policy")
+        assert cur.fetchone() == (10,)
+        cur.execute("UPDATE ai_policy SET user_reads_per_minute = NULL")  # no cap
+        with pytest.raises(psycopg.errors.CheckViolation):
+            cur.execute("UPDATE ai_policy SET user_reads_per_minute = 0")
+
+        again = _run_cli("patch", str(RATE_PATCH), "--apply", database_url=url)
+        assert again.returncode != 0 and "already in this schema" in again.stdout + again.stderr
         conn.close()
     finally:
         pg.drop_database(name)

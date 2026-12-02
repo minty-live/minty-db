@@ -128,6 +128,7 @@ class AiGrant(models.Model):
     created_at = models.DateTimeField(db_default=Now())
     ended_at = models.DateTimeField(null=True, blank=True)
     ended_by = models.CharField(max_length=255, null=True, blank=True)
+    hkd_total = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
 
     class Meta:
         db_table = 'ai_grant'
@@ -153,6 +154,9 @@ class AiPolicy(UpdatedAtMixin):
     max_file_mb = models.IntegerField(db_default=10)
     model_prices = models.JSONField()
     cycle_tokens = models.IntegerField(null=True, blank=True)
+    cycle_hkd = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    hkd_per_usd = models.DecimalField(max_digits=10, decimal_places=4, db_default=Decimal("7.8455"))
+    user_reads_per_minute = models.IntegerField(db_default=10, null=True, blank=True)
 
     class Meta:
         db_table = 'ai_policy'
@@ -176,6 +180,7 @@ class AiRead(models.Model):
     latency_ms = models.IntegerField(null=True, blank=True)
     created_at = models.DateTimeField(db_default=Now())
     finished_at = models.DateTimeField(null=True, blank=True)
+    cost_hkd = models.DecimalField(max_digits=12, decimal_places=6, null=True, blank=True)
 
     class Meta:
         db_table = 'ai_read'
