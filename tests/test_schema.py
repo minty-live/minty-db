@@ -2273,6 +2273,93 @@ def test_the_ai_hkd_patch_matches_a_fresh_build_and_the_policy_patch_sets_hkd_20
         pg.drop_database(name)
 
 
+LEGAL_PATCH = ROOT / "minty_db" / "schema" / "patches" / "2026-12-02_legal_documents_marketing.sql"
+LEGAL_DOWN = ROOT / "minty_db" / "schema" / "patches" / "2026-12-02_legal_documents_marketing_down.sql"
+
+
+@postgres_only
+def test_the_legal_documents_patch_matches_a_fresh_build_and_records_each_document_once():
+    """2026-12-02 (the T&C rework, slice 2): terms_consent records WHICH document was accepted
+    (terms, privacy, beta_transition; one row per person, document and version), user.beta_account
+    marks the accounts the cutover load brings from the live backup, and marketing_consent keeps
+    every marketing choice. Down then up lands on a fresh build; the down stops while a row it would
+    lose exists; a second run stops at its guard."""
+    import uuid
+
+    import psycopg
+
+    from minty_db.testing import pg
+
+    base = os.environ.get("MINTY_TEST_PG_DBNAME", "minty_test")
+    name = f"{base}_legal_docs"
+    try:
+        built = pg.build(name)
+        conn = pg.connect(built.uri)
+        conn.autocommit = True
+        cur = conn.cursor()
+        cur.execute("SET search_path = pettycashv3")
+        url = built.uri + "?schema=pettycashv3"
+        assert _run_cli("migrate", "--baseline", database_url=url).returncode == 0
+        expected = _catalogue(conn)
+
+        down = _run_cli("patch", str(LEGAL_DOWN), "--apply", database_url=url)
+        assert down.returncode == 0, down.stdout + down.stderr
+        done = _run_cli("patch", str(LEGAL_PATCH), "--apply", database_url=url)
+        assert done.returncode == 0 and "APPLIED" in done.stdout, done.stdout + done.stderr
+        got = _catalogue(conn)
+        diff = {k: (expected[k] - got[k], got[k] - expected[k]) for k in expected if expected[k] != got[k]}
+        assert not diff, diff
+
+        person = uuid.uuid4()
+        cur.execute('INSERT INTO "user" (id, username, password) VALUES (%s, %s, %s)', (person, "beta@x.test", "x"))
+        cur.execute('SELECT beta_account FROM "user" WHERE id = %s', (person,))
+        assert cur.fetchone() == (False,)  # only the cutover load marks an account
+
+        consent = (
+            "INSERT INTO terms_consent (user_id, document, terms_version, document_hash, source) "
+            "VALUES (%s, %s, '2026-11-28', 'h', 'beta_transition')"
+        )
+        for document in ("terms", "privacy", "beta_transition"):
+            cur.execute(consent, (person, document))  # the three documents, one version
+        with pytest.raises(psycopg.errors.UniqueViolation):  # a retry never writes a second record
+            cur.execute(consent, (person, "privacy"))
+        with pytest.raises(psycopg.errors.CheckViolation):
+            cur.execute(consent, (person, "cookies"))
+        cur.execute(
+            "INSERT INTO terms_consent (user_id, terms_version, document_hash, source) "
+            "VALUES (%s, 'beta-1', 'h', 'signup_otp') RETURNING document",
+            (person,),
+        )
+        assert cur.fetchone() == ("terms",)  # today's code names no document: the Terms
+
+        choice = (
+            "INSERT INTO marketing_consent (user_id, opted_in, wording_version, scope, source) "
+            "VALUES (%s, %s, '2026-11-28', 'email', %s)"
+        )
+        cur.execute(choice, (person, False, "beta_transition"))  # a "no" is on record too
+        cur.execute(choice, (person, True, "profile"))
+        with pytest.raises(psycopg.errors.CheckViolation):
+            cur.execute(choice, (person, True, "import"))
+        cur.execute(
+            "SELECT opted_in FROM marketing_consent WHERE user_id = %s ORDER BY changed_at DESC, id LIMIT 1",
+            (person,),
+        )
+        assert cur.fetchone() is not None
+
+        cur.execute('UPDATE "user" SET beta_account = TRUE WHERE id = %s', (person,))
+        held = _run_cli("patch", str(LEGAL_DOWN), "--apply", database_url=url)
+        assert held.returncode != 0 and "would lose" in held.stdout + held.stderr
+        again = _run_cli("patch", str(LEGAL_PATCH), "--apply", database_url=url)
+        assert again.returncode != 0 and "already in this schema" in again.stdout + again.stderr
+
+        cur.execute('DELETE FROM "user" WHERE id = %s', (person,))  # a person's records go with them
+        cur.execute("SELECT count(*) FROM marketing_consent WHERE user_id = %s", (person,))
+        assert cur.fetchone()[0] == 0
+        conn.close()
+    finally:
+        pg.drop_database(name)
+
+
 @postgres_only
 def test_the_ai_user_rate_patch_matches_a_fresh_build_and_defaults_the_policy_to_ten():
     """2026-12-02 (the user): one person's AI reads a minute - ai_policy.user_reads_per_minute

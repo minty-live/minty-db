@@ -709,6 +709,21 @@ class Invitation(models.Model):
         db_table = 'invitation'
 
 
+class MarketingConsent(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4)
+    user = models.ForeignKey('User', models.CASCADE, db_constraint=False, related_name='+')
+    opted_in = models.BooleanField()
+    wording_version = models.CharField(max_length=32)
+    scope = models.CharField(max_length=64)
+    source = models.CharField(max_length=32)
+    changed_at = models.DateTimeField(db_default=Now())
+    ip_address = models.CharField(max_length=45, null=True, blank=True)
+    user_agent = models.CharField(max_length=512, null=True, blank=True)
+
+    class Meta:
+        db_table = 'marketing_consent'
+
+
 class MintyMerge(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4)
     entity = models.ForeignKey('Entity', models.CASCADE, db_constraint=False, related_name='+')
@@ -1100,11 +1115,12 @@ class TermsConsent(models.Model):
     source = models.CharField(max_length=32)
     ip_address = models.CharField(max_length=45, null=True, blank=True)
     user_agent = models.CharField(max_length=512, null=True, blank=True)
+    document = models.CharField(max_length=32, db_default='terms')
 
     class Meta:
         db_table = 'terms_consent'
         constraints = [
-            models.UniqueConstraint(fields=['user', 'terms_version'], name='uq_terms_consent_user_version'),
+            models.UniqueConstraint(fields=['user', 'terms_version', 'document'], name='uq_terms_consent_user_document_version'),
         ]
 
 
@@ -1149,6 +1165,7 @@ class User(UpdatedAtMixin):
     last_seen_at = models.DateTimeField(null=True, blank=True)
     last_login = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(db_default=Now())
+    beta_account = models.BooleanField(db_default=False)
 
     class Meta:
         db_table = 'user'

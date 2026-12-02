@@ -3512,4 +3512,35 @@ ALTER TABLE ai_policy
   ADD CONSTRAINT ck_ai_policy_user_rate CHECK (user_reads_per_minute IS NULL OR user_reads_per_minute > 0);
 CREATE INDEX idx_ai_read_user_created ON ai_read (user_id, created_at);
 
+-- terms_consent / user / marketing_consent: the T&C rework on Daily Minty (2026-12-02, its plan's
+-- section b). terms_consent records WHICH document was accepted - the Terms, the Privacy Policy or
+-- the Beta Transition Terms - one row per person, document and version (a retry never writes a
+-- second record); the default 'terms' keeps code that names no document working. user.beta_account
+-- marks the accounts the cutover load brings from the live system's backup (only the load sets it):
+-- they owe the Beta Transition Terms too. marketing_consent keeps every marketing choice: the latest
+-- row is the person's setting, no row means Off; the first choice is saved either way, after that a
+-- row only when the person changes it.
+ALTER TABLE terms_consent
+  ADD COLUMN document VARCHAR(32) NOT NULL DEFAULT 'terms',
+  ADD CONSTRAINT ck_terms_consent_document CHECK (document IN ('terms', 'privacy', 'beta_transition')),
+  DROP CONSTRAINT uq_terms_consent_user_version,
+  ADD CONSTRAINT uq_terms_consent_user_document_version UNIQUE (user_id, document, terms_version);
+ALTER TABLE "user"
+  ADD COLUMN beta_account BOOLEAN NOT NULL DEFAULT FALSE;
+CREATE TABLE marketing_consent (
+  id              UUID          NOT NULL DEFAULT gen_random_uuid(),
+  user_id         UUID          NOT NULL,
+  opted_in        BOOLEAN       NOT NULL,
+  wording_version VARCHAR(32)   NOT NULL,
+  scope           VARCHAR(64)   NOT NULL,
+  source          VARCHAR(32)   NOT NULL,
+  changed_at      TIMESTAMPTZ   NOT NULL DEFAULT now(),
+  ip_address      VARCHAR(45)   NULL,
+  user_agent      VARCHAR(512)  NULL,
+  CONSTRAINT marketing_consent_pkey PRIMARY KEY (id),
+  CONSTRAINT fk_mc_user FOREIGN KEY (user_id) REFERENCES "user" (id) ON DELETE CASCADE,
+  CONSTRAINT ck_marketing_consent_source CHECK (source IN ('signup', 'beta_transition', 'terms_update', 'profile', 'unsubscribe'))
+);
+CREATE INDEX idx_marketing_consent_user_time ON marketing_consent (user_id, changed_at DESC);
+
 RESET search_path;
