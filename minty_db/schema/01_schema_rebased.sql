@@ -3512,6 +3512,20 @@ ALTER TABLE ai_policy
   ADD CONSTRAINT ck_ai_policy_user_rate CHECK (user_reads_per_minute IS NULL OR user_reads_per_minute > 0);
 CREATE INDEX idx_ai_read_user_created ON ai_read (user_id, created_at);
 
+-- ai_policy loses default_grant, cycle_tokens and limit_rules (the user, 2026-12-03): the
+-- 2026-11-27 AI trial's size and the token-sized period grant, unread since minty-shared v0.31 (the
+-- allowance is cycle_hkd), and the extra caps over every company (never set; the per-company HKD
+-- allowance and user_reads_per_minute are the limits, each a column of its own). Created above and
+-- dropped here, as a database at 0001 has them dropped by
+-- patches/2026-12-03_ai_policy_retired_columns.sql.
+ALTER TABLE ai_policy
+  DROP CONSTRAINT ck_ai_policy_grant_object,
+  DROP CONSTRAINT ck_ai_policy_cycle_tokens,
+  DROP CONSTRAINT ck_ai_policy_rules_list,
+  DROP COLUMN default_grant,
+  DROP COLUMN cycle_tokens,
+  DROP COLUMN limit_rules;
+
 -- terms_consent / user / marketing_consent: the T&C rework on Daily Minty (2026-12-02, its plan's
 -- section b). terms_consent records WHICH document was accepted - the Terms, the Privacy Policy or
 -- the Beta Transition Terms - one row per person, document and version (a retry never writes a

@@ -100,6 +100,10 @@ v0.23 (2026-12-02, the user): the AI allowance in Hong Kong dollars - ai_grant.h
 Also: ai_policy.user_reads_per_minute (one person's AI reads a minute, default 10) and the index
 idx_ai_read_user_created, from patches/2026-12-02_ai_user_rate.sql.
 
+v0.24 (2026-12-03, the user): ai_policy loses default_grant and cycle_tokens (unread since
+minty-shared v0.31) and limit_rules (extra caps over every company, never set). A database already
+at 0001 drops them with patches/2026-12-03_ai_policy_retired_columns.sql.
+
 Also v0.23 (2026-12-02, the T&C rework on Daily Minty, slice 2): terms_consent.document - which
 document was accepted (terms, privacy, beta_transition; uq_terms_consent_user_document_version, one
 row per person, document and version, replaces uq_terms_consent_user_version) - user.beta_account
@@ -4058,6 +4062,18 @@ class Migration(migrations.Migration):
                     model_name="aipolicy",
                     name="user_reads_per_minute",
                     field=models.IntegerField(blank=True, db_default=10, null=True),
+                ),
+                migrations.RemoveField(
+                    model_name="aipolicy",
+                    name="default_grant",
+                ),
+                migrations.RemoveField(
+                    model_name="aipolicy",
+                    name="cycle_tokens",
+                ),
+                migrations.RemoveField(
+                    model_name="aipolicy",
+                    name="limit_rules",
                 ),
             ],
         ),

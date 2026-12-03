@@ -1260,19 +1260,20 @@ def test_the_ai_patch_matches_a_fresh_build_seeds_the_policy_and_its_down_patch_
         assert hkd.returncode == 0, hkd.stdout + hkd.stderr
         rate = _run_cli("patch", str(RATE_PATCH), "--apply", database_url=url)  # 2026-12-02
         assert rate.returncode == 0, rate.stdout + rate.stderr
+        cur.execute("UPDATE ai_policy SET default_grant = NULL")  # what 2026-12-02_ai_hkd_policy.sql did
+        retired = _run_cli("patch", str(RETIRED_PATCH), "--apply", database_url=url)  # 2026-12-03
+        assert retired.returncode == 0, retired.stdout + retired.stderr
         got = _catalogue(conn)
         diff = {k: (expected[k] - got[k], got[k] - expected[k]) for k in expected if expected[k] != got[k]}
         assert not diff, diff
 
-        cur.execute("SELECT primary_model, backup_model, default_grant, limit_rules FROM ai_policy")
-        assert cur.fetchall() == [("gemini-3.5-flash-lite", None, {"tokens": 20000}, [])]
+        cur.execute("SELECT primary_model, backup_model FROM ai_policy")
+        assert cur.fetchall() == [("gemini-3.5-flash-lite", None)]
         with pytest.raises(psycopg.errors.CheckViolation):
             cur.execute(  # one row only (priced, so the singleton check is what refuses it)
-                "INSERT INTO ai_policy (id, primary_model, limit_rules, model_prices) "
-                "VALUES (2, 'gemini-3.8-flash', '[]', '{\"gemini-3.8-flash\": {}}')"
+                "INSERT INTO ai_policy (id, primary_model, model_prices) "
+                "VALUES (2, 'gemini-3.8-flash', '{\"gemini-3.8-flash\": {}}')"
             )
-        with pytest.raises(psycopg.errors.CheckViolation):
-            cur.execute("UPDATE ai_policy SET limit_rules = '{\"reads\": 10}'")
 
         company, grant = uuid.uuid4(), uuid.uuid4()
         cur.execute("INSERT INTO entities (id, name) VALUES (%s, 'Shop')", (company,))
@@ -1485,8 +1486,8 @@ def test_the_ai_settings_patch_matches_a_fresh_build_keeps_the_readers_on_and_ho
         assert _run_cli("migrate", "--baseline", database_url=url).returncode == 0
         expected = _catalogue(conn)
         cur.execute(
-            "INSERT INTO ai_policy (id, primary_model, default_grant, limit_rules, model_prices) "
-            "VALUES (1, 'gemini-3.5-flash', '{\"tokens\": 20000}', '[]', "
+            "INSERT INTO ai_policy (id, primary_model, model_prices) "
+            "VALUES (1, 'gemini-3.5-flash', "
             '\'{"gemini-3.5-flash": {"input": 1.5, "output": 9, "cached_input": 0.15}}\')'
         )
 
@@ -1678,8 +1679,8 @@ def test_ai_policy_has_no_location_and_the_drop_patch_matches_a_fresh_build():
         assert not any(t == "ai_policy" and c == "location" for t, c, *_ in expected["columns"])
         assert not any(k == "ck_ai_policy_location" for _, k, *_ in expected["constraints"])
         cur.execute(
-            "INSERT INTO ai_policy (id, primary_model, default_grant, limit_rules, model_prices) "
-            "VALUES (1, 'gemini-3.5-flash-lite', '{\"tokens\": 20000}', '[]', "
+            "INSERT INTO ai_policy (id, primary_model, model_prices) "
+            "VALUES (1, 'gemini-3.5-flash-lite', "
             '\'{"gemini-3.5-flash-lite": {"input": 0.3, "output": 2.5, "cached_input": 0.03}}\')'
         )
 
@@ -1875,8 +1876,8 @@ def test_the_model_prices_patch_matches_a_fresh_build_prices_the_policy_and_refu
         assert _run_cli("migrate", "--baseline", database_url=url).returncode == 0
         expected = _catalogue(conn)
         cur.execute(
-            "INSERT INTO ai_policy (id, primary_model, limit_rules, model_prices) "
-            "VALUES (1, 'gemini-3.5-flash-lite', '[]', '{\"gemini-3.5-flash-lite\": {}}')"
+            "INSERT INTO ai_policy (id, primary_model, model_prices) "
+            "VALUES (1, 'gemini-3.5-flash-lite', '{\"gemini-3.5-flash-lite\": {}}')"
         )
 
         down = _run_cli("patch", str(PRICES_DOWN), "--apply", database_url=url)
@@ -2061,6 +2062,8 @@ def test_the_ai_cycles_patch_matches_a_fresh_build_and_holds_one_trial_and_one_g
         expected = _catalogue(conn)
 
         # the 2026-12-02 HKD patch rewrites ck_ai_grant_source on top of this one: off first, back after
+        back = _run_cli("patch", str(RETIRED_DOWN), "--apply", database_url=url)  # 2026-12-03
+        assert back.returncode == 0, back.stdout + back.stderr
         rate_off = _run_cli("patch", str(RATE_DOWN), "--apply", database_url=url)
         assert rate_off.returncode == 0, rate_off.stdout + rate_off.stderr
         later = _run_cli("patch", str(HKD_DOWN), "--apply", database_url=url)
@@ -2073,6 +2076,8 @@ def test_the_ai_cycles_patch_matches_a_fresh_build_and_holds_one_trial_and_one_g
         assert hkd.returncode == 0, hkd.stdout + hkd.stderr
         rate_on = _run_cli("patch", str(RATE_PATCH), "--apply", database_url=url)
         assert rate_on.returncode == 0, rate_on.stdout + rate_on.stderr
+        retired = _run_cli("patch", str(RETIRED_PATCH), "--apply", database_url=url)
+        assert retired.returncode == 0, retired.stdout + retired.stderr
         got = _catalogue(conn)
         diff = {k: (expected[k] - got[k], got[k] - expected[k]) for k in expected if expected[k] != got[k]}
         assert not diff, diff
@@ -2090,18 +2095,10 @@ def test_the_ai_cycles_patch_matches_a_fresh_build_and_holds_one_trial_and_one_g
         cur.execute(grant, (company, 50000, None, "manual"))
         with pytest.raises(psycopg.errors.CheckViolation):
             cur.execute(grant, (company, 1, None, "monthly"))
-        cur.execute(
-            "INSERT INTO ai_policy (id, primary_model, limit_rules, model_prices, cycle_tokens) "
-            "VALUES (1, 'gemini-3.5-flash-lite', '[]', '{\"gemini-3.5-flash-lite\": {}}', 280000)"
-        )
-        cur.execute("UPDATE ai_policy SET cycle_tokens = NULL")
-        with pytest.raises(psycopg.errors.CheckViolation):
-            cur.execute("UPDATE ai_policy SET cycle_tokens = 0")
+        # cycle_tokens itself was dropped on 2026-12-03 (its own test), and with it this patch's guard
 
         held = _run_cli("patch", str(CYCLES_DOWN), "--apply", database_url=url)
         assert held.returncode != 0 and "still holds trial or cycle grants" in held.stdout + held.stderr
-        again = _run_cli("patch", str(CYCLES_PATCH), "--apply", database_url=url)
-        assert again.returncode != 0 and "already in this schema" in again.stdout + again.stderr
         conn.close()
     finally:
         pg.drop_database(name)
@@ -2130,6 +2127,9 @@ def test_the_trial_reset_gives_every_open_company_one_fresh_trial_and_ends_the_o
         cur.execute("SET search_path = pettycashv3")
         url = built.uri + "?schema=pettycashv3"
         assert _run_cli("migrate", "--baseline", database_url=url).returncode == 0
+        # the reset sets default_grant and cycle_tokens, dropped on 2026-12-03: back for this test
+        back = _run_cli("patch", str(RETIRED_DOWN), "--apply", database_url=url)
+        assert back.returncode == 0, back.stdout + back.stderr
         cur.execute(
             "INSERT INTO ai_policy (id, primary_model, default_grant, limit_rules, model_prices) "
             "VALUES (1, 'gemini-3.5-flash-lite', '{\"reads\": 10}', '[{\"reads\": 5}]', "
@@ -2188,6 +2188,8 @@ HKD_DOWN = ROOT / "minty_db" / "schema" / "patches" / "2026-12-02_ai_hkd_allowan
 HKD_POLICY = ROOT / "minty_db" / "schema" / "patches" / "2026-12-02_ai_hkd_policy.sql"
 RATE_PATCH = ROOT / "minty_db" / "schema" / "patches" / "2026-12-02_ai_user_rate.sql"
 RATE_DOWN = ROOT / "minty_db" / "schema" / "patches" / "2026-12-02_ai_user_rate_down.sql"
+RETIRED_PATCH = ROOT / "minty_db" / "schema" / "patches" / "2026-12-03_ai_policy_retired_columns.sql"
+RETIRED_DOWN = ROOT / "minty_db" / "schema" / "patches" / "2026-12-03_ai_policy_retired_columns_down.sql"
 
 
 @postgres_only
@@ -2215,6 +2217,8 @@ def test_the_ai_hkd_patch_matches_a_fresh_build_and_the_policy_patch_sets_hkd_20
         assert _run_cli("migrate", "--baseline", database_url=url).returncode == 0
         expected = _catalogue(conn)
 
+        back = _run_cli("patch", str(RETIRED_DOWN), "--apply", database_url=url)  # on top of this one
+        assert back.returncode == 0, back.stdout + back.stderr
         rate_off = _run_cli("patch", str(RATE_DOWN), "--apply", database_url=url)  # on top of this one
         assert rate_off.returncode == 0, rate_off.stdout + rate_off.stderr
         down = _run_cli("patch", str(HKD_DOWN), "--apply", database_url=url)
@@ -2223,9 +2227,14 @@ def test_the_ai_hkd_patch_matches_a_fresh_build_and_the_policy_patch_sets_hkd_20
         assert done.returncode == 0 and "APPLIED" in done.stdout, done.stdout + done.stderr
         rate_on = _run_cli("patch", str(RATE_PATCH), "--apply", database_url=url)
         assert rate_on.returncode == 0, rate_on.stdout + rate_on.stderr
+        retired = _run_cli("patch", str(RETIRED_PATCH), "--apply", database_url=url)
+        assert retired.returncode == 0, retired.stdout + retired.stderr
         got = _catalogue(conn)
         diff = {k: (expected[k] - got[k], got[k] - expected[k]) for k in expected if expected[k] != got[k]}
         assert not diff, diff
+        # the policy patch below sets the two columns 2026-12-03 dropped: back for the rest
+        again_back = _run_cli("patch", str(RETIRED_DOWN), "--apply", database_url=url)
+        assert again_back.returncode == 0, again_back.stdout + again_back.stderr
 
         company = uuid.uuid4()
         cur.execute("INSERT INTO entities (id, name) VALUES (%s, 'Shop')", (company,))
@@ -2384,8 +2393,8 @@ def test_the_ai_user_rate_patch_matches_a_fresh_build_and_defaults_the_policy_to
         down = _run_cli("patch", str(RATE_DOWN), "--apply", database_url=url)
         assert down.returncode == 0, down.stdout + down.stderr
         cur.execute(
-            "INSERT INTO ai_policy (id, primary_model, limit_rules, model_prices) "
-            "VALUES (1, 'gemini-3.5-flash-lite', '[]', '{\"gemini-3.5-flash-lite\": {}}')"
+            "INSERT INTO ai_policy (id, primary_model, model_prices) "
+            "VALUES (1, 'gemini-3.5-flash-lite', '{\"gemini-3.5-flash-lite\": {}}')"
         )
         done = _run_cli("patch", str(RATE_PATCH), "--apply", database_url=url)
         assert done.returncode == 0 and "APPLIED" in done.stdout, done.stdout + done.stderr
@@ -2401,6 +2410,52 @@ def test_the_ai_user_rate_patch_matches_a_fresh_build_and_defaults_the_policy_to
 
         again = _run_cli("patch", str(RATE_PATCH), "--apply", database_url=url)
         assert again.returncode != 0 and "already in this schema" in again.stdout + again.stderr
+        conn.close()
+    finally:
+        pg.drop_database(name)
+
+
+@postgres_only
+def test_the_retired_ai_policy_columns_patch_matches_a_fresh_build_and_refuses_a_value():
+    """2026-12-03 (the user): ai_policy loses default_grant, cycle_tokens and limit_rules. Down then up
+    lands on a fresh build; the patch stops while any holds a value (limit_rules: anything but '[]'),
+    and a second run stops at its guard."""
+    from minty_db.testing import pg
+
+    base = os.environ.get("MINTY_TEST_PG_DBNAME", "minty_test")
+    name = f"{base}_ai_retired"
+    try:
+        built = pg.build(name)
+        conn = pg.connect(built.uri)
+        conn.autocommit = True
+        cur = conn.cursor()
+        cur.execute("SET search_path = pettycashv3")
+        url = built.uri + "?schema=pettycashv3"
+        assert _run_cli("migrate", "--baseline", database_url=url).returncode == 0
+        expected = _catalogue(conn)
+        retired = ("default_grant", "cycle_tokens", "limit_rules")
+        assert not any(t == "ai_policy" and c in retired for t, c, *_ in expected["columns"])
+
+        down = _run_cli("patch", str(RETIRED_DOWN), "--apply", database_url=url)
+        assert down.returncode == 0, down.stdout + down.stderr
+        cur.execute(
+            "INSERT INTO ai_policy (id, primary_model, limit_rules, model_prices, cycle_tokens) "
+            "VALUES (1, 'gemini-3.5-flash-lite', '[]', '{\"gemini-3.5-flash-lite\": {}}', 280000)"
+        )
+        held = _run_cli("patch", str(RETIRED_PATCH), "--apply", database_url=url)
+        assert held.returncode != 0 and "still holds a value" in held.stdout + held.stderr
+        cur.execute("UPDATE ai_policy SET cycle_tokens = NULL, limit_rules = '[{\"reads\": 5}]'")
+        rules = _run_cli("patch", str(RETIRED_PATCH), "--apply", database_url=url)  # a cap still set
+        assert rules.returncode != 0 and "still holds a value" in rules.stdout + rules.stderr
+        cur.execute("UPDATE ai_policy SET limit_rules = '[]'")
+        done = _run_cli("patch", str(RETIRED_PATCH), "--apply", database_url=url)
+        assert done.returncode == 0 and "APPLIED" in done.stdout, done.stdout + done.stderr
+        got = _catalogue(conn)
+        diff = {k: (expected[k] - got[k], got[k] - expected[k]) for k in expected if expected[k] != got[k]}
+        assert not diff, diff
+
+        again = _run_cli("patch", str(RETIRED_PATCH), "--apply", database_url=url)
+        assert again.returncode != 0 and "already dropped" in again.stdout + again.stderr
         conn.close()
     finally:
         pg.drop_database(name)

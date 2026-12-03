@@ -93,7 +93,6 @@ ON CONFLICT (id) DO NOTHING;
 --
 --   primary_model  the model every read tries first
 --   backup_model   tried once when the first errors, times out or is rate-limited (NULL = none)
---   default_grant  no longer read (the user, 2026-12-02: no separate AI trial): NULL.
 --   cycle_hkd      each company's AI allowance in HKD with its subscription (the user, 2026-12-02):
 --                  one for its module trial, then one each billing period while it pays, the first
 --                  prorated like billing. HKD 20, never billed to the company. NULL = none.
@@ -101,9 +100,6 @@ ON CONFLICT (id) DO NOTHING;
 --                  account, 7.8455, checked 2026-11-26).
 --   user_reads_per_minute   one person's answered reads in any rolling minute, receipts and
 --                  invoices together, every company (the user, 2026-12-02: 10). NULL = no cap.
---   limit_rules    extra caps over every company, ALL applying: {"reads": n, "tokens": n,
---                  "period_days": n}, each key optional (no period_days = ever, else a rolling
---                  window). The preview: none.
 --   receipt_reader_on, invoice_reader_on   Petty Cash's receipt reader and Payment Request's
 --                  invoice reader switched on (owner, 2026-11-20; a reader ships dark otherwise)
 --   timeout_s, max_output_tokens, thinking_level, max_file_mb   each model call's limit, the
@@ -114,12 +110,12 @@ ON CONFLICT (id) DO NOTHING;
 --                  global endpoint, standard tier, checked 2026-11-24) - what ai_read.estimated_cost
 --                  is worked out from. Every model the policy names must have one.
 -- --------------------------------------------------------------------------
-INSERT INTO pettycashv3.ai_policy (id, primary_model, backup_model, default_grant, limit_rules,
+INSERT INTO pettycashv3.ai_policy (id, primary_model, backup_model,
                                   receipt_reader_on, invoice_reader_on, timeout_s, max_output_tokens,
                                   thinking_level, max_file_mb, model_prices, cycle_hkd, hkd_per_usd,
                                   user_reads_per_minute, updated_by)
 VALUES
-  (1, 'gemini-3.5-flash-lite', NULL, NULL, '[]', true, true, 25, 4096, 'low', 10,
+  (1, 'gemini-3.5-flash-lite', NULL, true, true, 25, 4096, 'low', 10,
    '{"gemini-3.5-flash-lite": {"input": 0.30, "output": 2.50, "cached_input": 0.03},
      "gemini-3.5-flash": {"input": 1.50, "output": 9.00, "cached_input": 0.15}}',
    20, 7.8455, 10, 'seed_catalogue.sql')
@@ -138,5 +134,5 @@ SELECT code, display_name, amount, currency, interval_months, is_active
 SELECT id, trial_days, paid_cancel_access_days, past_due_window_days, retry_offsets_days
   FROM pettycashv3.billing_policy;
 
-SELECT id, primary_model, backup_model, limit_rules, cycle_hkd, hkd_per_usd
+SELECT id, primary_model, backup_model, cycle_hkd, hkd_per_usd
   FROM pettycashv3.ai_policy;
