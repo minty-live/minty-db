@@ -3557,4 +3557,12 @@ CREATE TABLE marketing_consent (
 );
 CREATE INDEX idx_marketing_consent_user_time ON marketing_consent (user_id, changed_at DESC);
 
+-- report.deposit_correction (the owner, 2026-12-07): the cash the till holds beyond its counted notes
+-- because the day's bank deposit was corrected after submit (the dashboard's Before You Start).
+-- Original deposit minus corrected deposit, summed over every correction: +500 when 500 of a planned
+-- 1,000 stayed in the till, -500 when 500 more went to the bank. NULL = never corrected. The till's
+-- total is its counts plus this; the count's difference (discrepancy_amount) is unchanged.
+ALTER TABLE report
+  ADD COLUMN deposit_correction NUMERIC(14,2) NULL;
+
 RESET search_path;

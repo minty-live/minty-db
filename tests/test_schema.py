@@ -2459,3 +2459,39 @@ def test_the_retired_ai_policy_columns_patch_matches_a_fresh_build_and_refuses_a
         conn.close()
     finally:
         pg.drop_database(name)
+
+
+ADJUSTMENT_PATCH = ROOT / "minty_db" / "schema" / "patches" / "2026-12-07_report_deposit_correction.sql"
+ADJUSTMENT_DOWN = ROOT / "minty_db" / "schema" / "patches" / "2026-12-07_report_deposit_correction_down.sql"
+
+
+@postgres_only
+def test_the_deposit_correction_patch_matches_a_fresh_build():
+    """2026-12-07 (the owner: the Cash Count's Adjustment): report.deposit_correction, NUMERIC(14,2)
+    NULL. Down then up lands on a fresh build; a second run stops at its guard."""
+    from minty_db.testing import pg
+
+    base = os.environ.get("MINTY_TEST_PG_DBNAME", "minty_test")
+    name = f"{base}_deposit_correction"
+    try:
+        built = pg.build(name)
+        conn = pg.connect(built.uri)
+        conn.autocommit = True
+        url = built.uri + "?schema=pettycashv3"
+        assert _run_cli("migrate", "--baseline", database_url=url).returncode == 0
+        expected = _catalogue(conn)
+        assert any(t == "report" and c == "deposit_correction" for t, c, *_ in expected["columns"])
+
+        down = _run_cli("patch", str(ADJUSTMENT_DOWN), "--apply", database_url=url)
+        assert down.returncode == 0, down.stdout + down.stderr
+        done = _run_cli("patch", str(ADJUSTMENT_PATCH), "--apply", database_url=url)
+        assert done.returncode == 0 and "APPLIED" in done.stdout, done.stdout + done.stderr
+        got = _catalogue(conn)
+        diff = {k: (expected[k] - got[k], got[k] - expected[k]) for k in expected if expected[k] != got[k]}
+        assert not diff, diff
+
+        again = _run_cli("patch", str(ADJUSTMENT_PATCH), "--apply", database_url=url)
+        assert again.returncode != 0 and "already in this schema" in again.stdout + again.stderr
+        conn.close()
+    finally:
+        pg.drop_database(name)
