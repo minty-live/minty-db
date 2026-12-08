@@ -2540,7 +2540,7 @@ def test_the_entity_view_patch_matches_a_fresh_build_and_keeps_one_row_per_perso
         cur.execute("DELETE FROM entities WHERE id = %s", (company,))
         cur.execute("SELECT count(*) FROM entity_view")
         assert cur.fetchone() == (0,)
-        cur.execute("DELETE FROM \"user\" WHERE id = %s", (person,))
+        cur.execute('DELETE FROM "user" WHERE id = %s', (person,))
         cur.execute("RESET search_path")  # the catalogue below is compared as first read
 
         down = _run_cli("patch", str(ENTITY_VIEW_DOWN), "--apply", database_url=url)
