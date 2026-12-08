@@ -3565,4 +3565,19 @@ CREATE INDEX idx_marketing_consent_user_time ON marketing_consent (user_id, chan
 ALTER TABLE report
   ADD COLUMN deposit_correction NUMERIC(14,2) NULL;
 
+-- entity_view (the owner, 2026-12-08): when each person last opened each company - Select Company's
+-- "Last viewed" sort, the viewer's OWN visits (entities.last_accessed_at is the team-wide clock on
+-- the card). Its own table, not a user_entity column: a superuser opens companies they hold no
+-- membership in. One row per person and company; every visit moves viewed_at. Written by
+-- accounts-api's module selector, read by its entity list.
+CREATE TABLE entity_view (
+  user_id   UUID         NOT NULL,
+  entity_id UUID         NOT NULL,
+  viewed_at TIMESTAMPTZ  NOT NULL DEFAULT now(),
+  CONSTRAINT entity_view_pkey PRIMARY KEY (user_id, entity_id),
+  CONSTRAINT fk_ev_user   FOREIGN KEY (user_id)   REFERENCES "user" (id)  ON DELETE CASCADE,
+  CONSTRAINT fk_ev_entity FOREIGN KEY (entity_id) REFERENCES entities (id) ON DELETE CASCADE
+);
+CREATE INDEX idx_entity_view_entity ON entity_view (entity_id);
+
 RESET search_path;

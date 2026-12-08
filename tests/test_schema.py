@@ -2495,3 +2495,64 @@ def test_the_deposit_correction_patch_matches_a_fresh_build():
         conn.close()
     finally:
         pg.drop_database(name)
+
+
+ENTITY_VIEW_PATCH = ROOT / "minty_db" / "schema" / "patches" / "2026-12-08_entity_view.sql"
+ENTITY_VIEW_DOWN = ROOT / "minty_db" / "schema" / "patches" / "2026-12-08_entity_view_down.sql"
+
+
+@postgres_only
+def test_the_entity_view_patch_matches_a_fresh_build_and_keeps_one_row_per_person_and_company():
+    """2026-12-08 (the owner: Select Company sorts by "Last viewed", the viewer's own): entity_view,
+    one row per person and company - a later visit moves viewed_at, never adds a row - gone with
+    either side. Down then up lands on a fresh build; a second run stops at its guard."""
+    import uuid
+
+    from minty_db.testing import pg
+
+    base = os.environ.get("MINTY_TEST_PG_DBNAME", "minty_test")
+    name = f"{base}_entity_view"
+    try:
+        built = pg.build(name)
+        conn = pg.connect(built.uri)
+        conn.autocommit = True
+        url = built.uri + "?schema=pettycashv3"
+        assert _run_cli("migrate", "--baseline", database_url=url).returncode == 0
+        expected = _catalogue(conn)
+        assert any(t == "entity_view" and c == "viewed_at" for t, c, *_ in expected["columns"])
+
+        cur = conn.cursor()
+        cur.execute("SET search_path TO pettycashv3")
+        person, company = uuid.uuid4(), uuid.uuid4()
+        cur.execute(
+            "INSERT INTO \"user\" (id, username, email, password) VALUES (%s, 'viewer', 'viewer@x.test', '!')",
+            (person,),
+        )
+        cur.execute("INSERT INTO entities (id, name) VALUES (%s, 'Viewed Co')", (company,))
+        upsert = (
+            "INSERT INTO entity_view (user_id, entity_id, viewed_at) VALUES (%s, %s, %s) "
+            "ON CONFLICT (user_id, entity_id) DO UPDATE SET viewed_at = EXCLUDED.viewed_at"
+        )
+        cur.execute(upsert, (person, company, "2026-12-01T00:00:00Z"))
+        cur.execute(upsert, (person, company, "2026-12-08T00:00:00Z"))
+        cur.execute("SELECT count(*), max(viewed_at)::date::text FROM entity_view")
+        assert cur.fetchone() == (1, "2026-12-08")
+        cur.execute("DELETE FROM entities WHERE id = %s", (company,))
+        cur.execute("SELECT count(*) FROM entity_view")
+        assert cur.fetchone() == (0,)
+        cur.execute("DELETE FROM \"user\" WHERE id = %s", (person,))
+        cur.execute("RESET search_path")  # the catalogue below is compared as first read
+
+        down = _run_cli("patch", str(ENTITY_VIEW_DOWN), "--apply", database_url=url)
+        assert down.returncode == 0, down.stdout + down.stderr
+        done = _run_cli("patch", str(ENTITY_VIEW_PATCH), "--apply", database_url=url)
+        assert done.returncode == 0 and "APPLIED" in done.stdout, done.stdout + done.stderr
+        got = _catalogue(conn)
+        diff = {k: (expected[k] - got[k], got[k] - expected[k]) for k in expected if expected[k] != got[k]}
+        assert not diff, diff
+
+        again = _run_cli("patch", str(ENTITY_VIEW_PATCH), "--apply", database_url=url)
+        assert again.returncode != 0 and "already in this schema" in again.stdout + again.stderr
+        conn.close()
+    finally:
+        pg.drop_database(name)

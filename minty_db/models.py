@@ -688,6 +688,16 @@ class EntitySetupSummary(models.Model):
         db_table = 'entity_setup_summary'
 
 
+class EntityView(models.Model):
+    user = models.ForeignKey('User', models.CASCADE, db_constraint=False, related_name='+')
+    entity = models.ForeignKey('Entity', models.CASCADE, db_constraint=False, related_name='+')
+    viewed_at = models.DateTimeField(db_default=Now())
+    pk = models.CompositePrimaryKey('user', 'entity')
+
+    class Meta:
+        db_table = 'entity_view'
+
+
 class Invitation(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4)
     entity = models.ForeignKey('Entity', models.CASCADE, db_constraint=False, related_name='+')

@@ -2,7 +2,7 @@
 
 The Minty schema (`pettycashv3`) as one Python package, shared by every backend:
 
-- `minty_db.models`: a Django model for each of the 60 tables and 3 views. They are generated from the schema file and never edited by hand.
+- `minty_db.models`: a Django model for each of the 75 tables and 3 views. They are generated from the schema file and never edited by hand.
 - `minty_db.enums`: the 22 enum types as Django choices.
 - `minty_db.fields`: `CharNField`, `PgEnumField` and `UpdatedAtMixin`.
 - `minty_db/migrations`: `0001` is the whole schema. It runs `minty_db/schema/01_schema_rebased.sql`, the reviewed source of truth.
