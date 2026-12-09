@@ -2556,3 +2556,80 @@ def test_the_entity_view_patch_matches_a_fresh_build_and_keeps_one_row_per_perso
         conn.close()
     finally:
         pg.drop_database(name)
+
+
+COUNTRY_PATCH = ROOT / "minty_db" / "schema" / "patches" / "2026-12-09_country_availability.sql"
+
+
+@postgres_only
+def test_the_country_availability_patch_switches_the_gdpr_countries_off_and_lists_five_first():
+    """2026-12-09 (the user): Minty is not offered where GDPR or a GDPR-like law applies. A DATA patch:
+    those countries go inactive (never deleted), the rest stay active, the lists open on HK, SG, KR, AU,
+    US, a company in a country now off keeps it, the schema is untouched, and a second run changes nothing."""
+    import uuid
+
+    from minty_db.testing import pg
+
+    base = os.environ.get("MINTY_TEST_PG_DBNAME", "minty_test")
+    name = f"{base}_country_availability"
+    try:
+        built = pg.build(name)
+        conn = pg.connect(built.uri)
+        conn.autocommit = True
+        url = built.uri + "?schema=pettycashv3"
+        assert _run_cli("migrate", "--baseline", database_url=url).returncode == 0
+        expected = _catalogue(conn)
+
+        cur = conn.cursor()
+        cur.execute("SET search_path TO pettycashv3")
+        cur.execute("DELETE FROM country_info")
+        rows = [
+            ("AF", "Afghanistan", True, 1),
+            ("AU", "Australia", True, 999),
+            ("CH", "Switzerland", True, 999),
+            ("FR", "France", True, 999),
+            ("GB", "United Kingdom", True, 999),
+            ("HK", "Hong Kong", True, 999),
+            ("KR", "Korea", True, 999),
+            ("NO", "Norway", True, 999),
+            ("SG", "Singapore", False, 999),
+            ("US", "United States", True, 999),
+        ]
+        cur.executemany(
+            "INSERT INTO country_info (country_code, country_name_en, is_active, display_order) "
+            "VALUES (%s, %s, %s, %s)",
+            rows,
+        )
+        company = uuid.uuid4()
+        cur.execute("INSERT INTO entities (id, name, country_code) VALUES (%s, 'Paris Co', 'FR')", (company,))
+        cur.execute("RESET search_path")  # the catalogue below is compared as first read
+
+        done = _run_cli("patch", str(COUNTRY_PATCH), "--apply", database_url=url)
+        assert done.returncode == 0 and "APPLIED" in done.stdout, done.stdout + done.stderr
+        cur.execute("SELECT country_code, is_active, display_order FROM pettycashv3.country_info ORDER BY country_code")
+        after = {code: (active, order) for code, active, order in cur.fetchall()}
+        assert after == {
+            "AF": (True, 999),
+            "AU": (True, 4),
+            "CH": (False, 999),
+            "FR": (False, 999),
+            "GB": (False, 999),
+            "HK": (True, 1),
+            "KR": (True, 3),
+            "NO": (False, 999),
+            "SG": (True, 2),
+            "US": (True, 5),
+        }
+        cur.execute("SELECT country_code FROM pettycashv3.entities WHERE id = %s", (company,))
+        assert cur.fetchone() == ("FR",)  # a company in a country now off keeps it
+        got = _catalogue(conn)
+        diff = {k: (expected[k] - got[k], got[k] - expected[k]) for k in expected if expected[k] != got[k]}
+        assert not diff, diff  # data only
+
+        again = _run_cli("patch", str(COUNTRY_PATCH), "--apply", database_url=url)
+        assert again.returncode == 0, again.stdout + again.stderr
+        cur.execute("SELECT country_code, is_active, display_order FROM pettycashv3.country_info ORDER BY country_code")
+        assert {code: (active, order) for code, active, order in cur.fetchall()} == after
+        conn.close()
+    finally:
+        pg.drop_database(name)
