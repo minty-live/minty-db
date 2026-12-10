@@ -228,6 +228,7 @@ class XeroMatching(models.TextChoices):
     NEW_ACCOUNTS = 'new_accounts'
     NEW_ORG = 'new_org'
     CHANGE = 'change'
+    CHART_REPLACED = 'chart_replaced'
 
 
 class XeroStatus(models.TextChoices):

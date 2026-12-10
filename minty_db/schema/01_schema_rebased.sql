@@ -1343,9 +1343,10 @@ CREATE TABLE pettycash_test.account_info (
   created_at          TIMESTAMPTZ  NOT NULL DEFAULT now(),
   updated_at          TIMESTAMPTZ  NOT NULL DEFAULT now(),
   CONSTRAINT account_info_pkey PRIMARY KEY (id),
-  CONSTRAINT uq_account_entity_xero UNIQUE (entity_id, xero_account_id),
   CONSTRAINT fk_account_entity FOREIGN KEY (entity_id) REFERENCES pettycash_test.entities (id) ON DELETE CASCADE
 );
+-- several Minty accounts may share one Xero account (the owner, 2026-12-09; was uq_account_entity_xero)
+CREATE INDEX idx_account_entity_xero ON pettycash_test.account_info (entity_id, xero_account_id);
 
 -- 2.13 entity_account_xero  (account_info ↔ Xero org 매핑)
 CREATE TABLE pettycash_test.entity_account_xero (
@@ -2828,8 +2829,10 @@ CREATE TYPE pettycash_role AS ENUM ('petty_cash','bank','cash_sale','discrepancy
 CREATE TYPE record_change_kind AS ENUM
   ('linked','overwritten','merged','unlinked','archived','created_in_xero');
 CREATE TYPE business_type  AS ENUM ('fnb','retail','service','general');
--- why a Xero matching is open (Phase 3, owner 2026-11-12); NULL on entities = none open
-CREATE TYPE xero_matching  AS ENUM ('first','new_accounts','new_org','change');
+-- why a Xero matching is open (Phase 3, owner 2026-11-12); NULL on entities = none open.
+-- chart_replaced (the owner, 2026-12-09): the same organisation, but Xero no longer has an account
+-- the company's accounts were on (its chart replaced while disconnected)
+CREATE TYPE xero_matching  AS ENUM ('first','new_accounts','new_org','change','chart_replaced');
 
 -- Xero value -> Minty value (backfill and triggers; dropped in CONTRACT). SQL-standard bodies are
 -- stored parsed and PL/pgSQL bodies reach their schema through TG_TABLE_SCHEMA, so both survive
@@ -2935,13 +2938,13 @@ ALTER TABLE account_info
 -- (needs_matching) and Finish clears it. NULL = nothing to check.
 ALTER TABLE account_info
   ADD COLUMN minty_changed_at TIMESTAMPTZ NULL;
--- one active account per Xero account (Q2, 2026-11-09): accounts matched to the same Xero account are combined
--- in the replace's transaction, before the survivor takes the link; a merged (archived) account keeps its link.
--- Safe on today's data: uq_account_entity_xero already holds one account per Xero id per company
+-- the active accounts on each Xero account. Several may share one (the owner, 2026-12-09: many Minty
+-- accounts to one Xero account, never merged; a Xero BANK account still takes one - accounts-api's
+-- matching). Was uq_account_active_xero_link (Q2, 2026-11-09: one active account per Xero account)
 ALTER TABLE account_info
   ADD COLUMN active_xero_link UUID GENERATED ALWAYS AS
-    (CASE WHEN record_status = 'active' THEN xero_account_link_id END) STORED,
-  ADD CONSTRAINT uq_account_active_xero_link UNIQUE (entity_id, active_xero_link) DEFERRABLE INITIALLY IMMEDIATE;
+    (CASE WHEN record_status = 'active' THEN xero_account_link_id END) STORED;
+CREATE INDEX idx_account_active_xero_link ON account_info (entity_id, active_xero_link);
 
 -- xero_contact_sync: the same (renamed to contact in CONTRACT)
 ALTER TABLE xero_contact_sync
@@ -3021,9 +3024,9 @@ CREATE INDEX idx_account_change_log_entity  ON account_change_log (entity_id, ch
 CREATE INDEX idx_account_change_log_account ON account_change_log (account_id);
 
 -- account_match_draft: the matching screen's picks until the replace is confirmed, so "Save and finish later" keeps them.
--- One pick per Minty account and one Minty account per Xero account (the user, 2026-11-24: accounts are
--- never merged, so two can't share a Xero account); the replace writes the links and deletes the picks in
--- one transaction
+-- One pick per Minty account; several may pick the same Xero account (the owner, 2026-12-09: many Minty
+-- accounts to one Xero account, never merged; a Xero BANK account takes one - accounts-api's matching).
+-- The replace writes the links and deletes the picks in one transaction
 CREATE TABLE account_match_draft (
   account_id       UUID         NOT NULL,
   entity_id        UUID         NOT NULL,
@@ -3038,7 +3041,7 @@ CREATE TABLE account_match_draft (
   CONSTRAINT fk_account_match_user FOREIGN KEY (picked_by) REFERENCES "user" (id) ON DELETE SET NULL
 );
 CREATE INDEX idx_account_match_draft_entity ON account_match_draft (entity_id);
-CREATE UNIQUE INDEX uq_account_match_draft_xero ON account_match_draft (xero_account_id);
+CREATE INDEX idx_account_match_draft_xero ON account_match_draft (xero_account_id);
 
 -- contact_match_draft: the matching screen's contacts step (the user, 2026-11-24), saved like the accounts'
 -- picks until Finish. One row per supplier still to link (contact_id) and per daily-closing contact still to

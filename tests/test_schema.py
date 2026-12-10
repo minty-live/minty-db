@@ -421,6 +421,9 @@ def test_the_xero_optional_patch_matches_a_fresh_build_and_its_down_patch_revers
         url = built.uri + "?schema=pettycashv3"
         assert _run_cli("migrate", "--baseline", database_url=url).returncode == 0
         expected = _catalogue(conn)
+        # 2026-12-09 (v0.28) came after this patch: back before it first, forward again at the end
+        many = _run_cli("patch", str(MANY_DOWN), "--apply", database_url=url)
+        assert many.returncode == 0, many.stdout + many.stderr
 
         # 2026-11-24's contact_match_draft hangs on EXPAND's xero_contact: it goes first, as a database
         # this old never had it
@@ -458,6 +461,8 @@ def test_the_xero_optional_patch_matches_a_fresh_build_and_its_down_patch_revers
         assert later.returncode == 0, later.stdout + later.stderr
         strict = _run_cli("patch", str(STRICT_PATCH), "--apply", database_url=url)  # 2026-11-24
         assert strict.returncode == 0, strict.stdout + strict.stderr
+        many = _run_cli("patch", str(MANY_PATCH), "--apply", database_url=url)  # 2026-12-09
+        assert many.returncode == 0, many.stdout + many.stderr
         got = _catalogue(conn)
         diff = {k: (expected[k] - got[k], got[k] - expected[k]) for k in expected if expected[k] != got[k]}
         assert not diff, diff  # (only in a fresh build, only after the patch)
@@ -575,6 +580,9 @@ def test_the_xero_matching_patch_matches_a_fresh_build_backfills_and_its_down_pa
         url = built.uri + "?schema=pettycashv3"
         assert _run_cli("migrate", "--baseline", database_url=url).returncode == 0
         expected = _catalogue(conn)
+        # 2026-12-09 (v0.28) came after this patch: back before it first, forward again at the end
+        many = _run_cli("patch", str(MANY_DOWN), "--apply", database_url=url)
+        assert many.returncode == 0, many.stdout + many.stderr
 
         down = _run_cli("patch", str(MATCHING_DOWN), "--apply", database_url=url)
         assert down.returncode == 0, down.stdout + down.stderr
@@ -592,6 +600,8 @@ def test_the_xero_matching_patch_matches_a_fresh_build_backfills_and_its_down_pa
             )
         done = _run_cli("patch", str(MATCHING_PATCH), "--apply", database_url=url)
         assert done.returncode == 0 and "APPLIED" in done.stdout, done.stdout + done.stderr
+        many = _run_cli("patch", str(MANY_PATCH), "--apply", database_url=url)  # 2026-12-09
+        assert many.returncode == 0, many.stdout + many.stderr
         got = _catalogue(conn)
         diff = {k: (expected[k] - got[k], got[k] - expected[k]) for k in expected if expected[k] != got[k]}
         assert not diff, diff
@@ -1730,6 +1740,9 @@ def test_matching_is_one_to_one_contacts_are_drafted_and_minty_keeps_its_code():
         url = built.uri + "?schema=pettycashv3"
         assert _run_cli("migrate", "--baseline", database_url=url).returncode == 0
         expected = _catalogue(conn)
+        # 2026-12-09 (v0.28) came after this patch: back before it first, forward again at the end
+        many = _run_cli("patch", str(MANY_DOWN), "--apply", database_url=url)
+        assert many.returncode == 0, many.stdout + many.stderr
 
         company = uuid.uuid4()
         cur.execute("INSERT INTO entities (id, name) VALUES (%s, 'Olive')", (company,))
@@ -1837,6 +1850,8 @@ def test_matching_is_one_to_one_contacts_are_drafted_and_minty_keeps_its_code():
         assert dry.returncode == 0 and "DRY RUN" in dry.stdout, dry.stdout + dry.stderr
         done = _run_cli("patch", str(STRICT_PATCH), "--apply", database_url=url)
         assert done.returncode == 0 and "APPLIED" in done.stdout, done.stdout + done.stderr
+        many = _run_cli("patch", str(MANY_PATCH), "--apply", database_url=url)  # 2026-12-09
+        assert many.returncode == 0, many.stdout + many.stderr
         got = _catalogue(conn)
         diff = {k: (expected[k] - got[k], got[k] - expected[k]) for k in expected if expected[k] != got[k]}
         assert not diff, diff
@@ -2630,6 +2645,109 @@ def test_the_country_availability_patch_switches_the_gdpr_countries_off_and_list
         assert again.returncode == 0, again.stdout + again.stderr
         cur.execute("SELECT country_code, is_active, display_order FROM pettycashv3.country_info ORDER BY country_code")
         assert {code: (active, order) for code, active, order in cur.fetchall()} == after
+        conn.close()
+    finally:
+        pg.drop_database(name)
+
+
+MANY_PATCH = ROOT / "minty_db" / "schema" / "patches" / "2026-12-09_many_accounts_one_xero_account.sql"
+MANY_DOWN = ROOT / "minty_db" / "schema" / "patches" / "2026-12-09_many_accounts_one_xero_account_down.sql"
+
+
+@postgres_only
+def test_several_accounts_share_one_xero_account_and_the_patch_matches_a_fresh_build():
+    """2026-12-09 (the owner): several Minty accounts may be matched to one Xero account - two active
+    accounts on one Xero id and one mirror row, two picks of one Xero account - and a matching may be
+    open as 'chart_replaced'. The down stops while any of that is in use; down then up lands on a fresh
+    build; a second run stops at the guard."""
+    import uuid
+
+    import psycopg
+
+    from minty_db.testing import pg
+
+    base = os.environ.get("MINTY_TEST_PG_DBNAME", "minty_test")
+    name = f"{base}_many_to_one"
+    try:
+        built = pg.build(name)
+        conn = pg.connect(built.uri)
+        conn.autocommit = True
+        url = built.uri + "?schema=pettycashv3"
+        assert _run_cli("migrate", "--baseline", database_url=url).returncode == 0
+        expected = _catalogue(conn)
+
+        cur = conn.cursor()
+        cur.execute("SET search_path TO pettycashv3")
+        company = uuid.uuid4()
+        cur.execute("INSERT INTO entities (id, name) VALUES (%s, 'Olive')", (company,))
+        copy = uuid.uuid4()
+        cur.execute(
+            "INSERT INTO xero_account (id, entity_id, xero_org_id, xero_guid, code, name, xero_type) "
+            "VALUES (%s, %s, 'ORG', 'x-600', '600', 'Office Expenses', 'EXPENSE')",
+            (copy, company),
+        )
+        accounts = []
+        for code in ("6100", "6110"):
+            row = uuid.uuid4()
+            cur.execute(
+                "INSERT INTO account_info (id, entity_id, type, name, code, xero_code, xero_account_id, "
+                "xero_account_link_id, status, source) "
+                "VALUES (%s, %s, 'EXPENSE', 'Office Expenses', %s, '600', 'x-600', %s, 'ACTIVE', 'user')",
+                (row, company, code, copy),
+            )
+            accounts.append(row)
+        cur.execute("SELECT count(*) FROM account_info WHERE entity_id = %s AND active_xero_link = %s", (company, copy))
+        assert cur.fetchone() == (2,)
+        for row in accounts:
+            cur.execute(
+                "INSERT INTO account_match_draft (account_id, entity_id, xero_account_id) VALUES (%s, %s, %s)",
+                (row, company, copy),
+            )
+        cur.execute("UPDATE entities SET xero_matching = 'chart_replaced' WHERE id = %s", (company,))
+        with pytest.raises(psycopg.errors.InvalidTextRepresentation):
+            cur.execute("UPDATE entities SET xero_matching = 'replaced' WHERE id = %s", (company,))
+        cur.execute("RESET search_path")  # the catalogue below is compared as first read
+
+        def refused(blocker):
+            held = _run_cli("patch", str(MANY_DOWN), "--apply", database_url=url)
+            assert held.returncode != 0 and blocker in held.stdout + held.stderr, held.stdout + held.stderr
+
+        refused("still share one Xero account")
+        cur.execute("DELETE FROM pettycashv3.account_info WHERE id = %s", (accounts[1],))  # its pick goes too
+        other = uuid.uuid4()  # an account not yet linked, picking the same Xero account
+        cur.execute(
+            "INSERT INTO pettycashv3.account_info (id, entity_id, type, name, code, status, source) "
+            "VALUES (%s, %s, 'EXPENSE', 'Stationery', '6120', 'ACTIVE', 'user')",
+            (other, company),
+        )
+        cur.execute(
+            "INSERT INTO pettycashv3.account_match_draft (account_id, entity_id, xero_account_id) VALUES (%s, %s, %s)",
+            (other, company, copy),
+        )
+        refused("picks still share one Xero account")
+        cur.execute("DELETE FROM pettycashv3.account_match_draft WHERE account_id = %s", (other,))
+        refused("chart_replaced matching open")
+        cur.execute("UPDATE pettycashv3.entities SET xero_matching = NULL WHERE id = %s", (company,))
+
+        down = _run_cli("patch", str(MANY_DOWN), "--apply", database_url=url)
+        assert down.returncode == 0, down.stdout + down.stderr
+        cur.execute("SET search_path TO pettycashv3")
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            cur.execute(
+                "INSERT INTO account_info (entity_id, type, name, code, xero_account_id, status, source) "
+                "VALUES (%s, 'EXPENSE', 'Postage', '6130', 'x-600', 'ACTIVE', 'user')",
+                (company,),
+            )
+        cur.execute("RESET search_path")
+
+        done = _run_cli("patch", str(MANY_PATCH), "--apply", database_url=url)
+        assert done.returncode == 0 and "APPLIED" in done.stdout, done.stdout + done.stderr
+        got = _catalogue(conn)
+        diff = {k: (expected[k] - got[k], got[k] - expected[k]) for k in expected if expected[k] != got[k]}
+        assert not diff, diff
+
+        again = _run_cli("patch", str(MANY_PATCH), "--apply", database_url=url)
+        assert again.returncode != 0 and "already in this schema" in again.stdout + again.stderr
         conn.close()
     finally:
         pg.drop_database(name)

@@ -62,8 +62,6 @@ class AccountInfo(UpdatedAtMixin):
     class Meta:
         db_table = 'account_info'
         constraints = [
-            models.UniqueConstraint(fields=['entity', 'active_xero_link'], deferrable=models.Deferrable.IMMEDIATE, name='uq_account_active_xero_link'),
-            models.UniqueConstraint(fields=['entity', 'xero_account_id'], name='uq_account_entity_xero'),
             models.UniqueConstraint(fields=['id', 'entity'], name='uq_account_id_entity'),
         ]
 
@@ -71,7 +69,7 @@ class AccountInfo(UpdatedAtMixin):
 class AccountMatchDraft(models.Model):
     account = models.OneToOneField('AccountInfo', models.CASCADE, db_constraint=False, related_name='+', primary_key=True)
     entity_id = models.UUIDField()
-    xero_account = models.OneToOneField('XeroAccount', models.CASCADE, db_constraint=False, related_name='+')
+    xero_account = models.ForeignKey('XeroAccount', models.CASCADE, db_constraint=False, related_name='+')
     picked_by = models.UUIDField(null=True, blank=True)
     picked_at = models.DateTimeField(db_default=Now())
 
@@ -444,7 +442,7 @@ class Entity(UpdatedAtMixin):
     uses_sales_cash = models.BooleanField(null=True, blank=True)
     sells_electronic = models.BooleanField(null=True, blank=True)
     sells_delivery = models.BooleanField(null=True, blank=True)
-    xero_matching = PgEnumField('xero_matching', max_length=12, null=True, blank=True)
+    xero_matching = PgEnumField('xero_matching', max_length=14, null=True, blank=True)
 
     class Meta:
         db_table = 'entities'
