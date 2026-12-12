@@ -3648,4 +3648,48 @@ CREATE TABLE pettycash_settings_history (
 );
 CREATE INDEX idx_psh_entity_time ON pettycash_settings_history (entity_id, created_at DESC);
 
+-- subscription_arrears (the owner, 2026-12-12; v0.30): the unpaid days of a paid module whose past-due
+-- window ran out. At termination the failed renewal invoice is voided and each company's share of it,
+-- per module, is recorded here: from the start of the failed period to the moment access ended, priced
+-- like any proration (the company's line on that invoice x elapsed seconds / period seconds, rounded
+-- half away from zero; a bundle line split by the marginal rule, the last module taking the remainder).
+-- 'owed' until the module is reactivated, when the reactivation invoice charges it ('settled', with that
+-- invoice). Never deleted: a company that never comes back keeps its owed rows - the record of what it
+-- owes. One row per failed invoice, company and module (uq_sa_invoice_entity_code): a second termination
+-- pass cannot record the debt twice.
+CREATE TABLE subscription_arrears (
+  id                 UUID         NOT NULL DEFAULT gen_random_uuid(),
+  entity_id          UUID         NOT NULL,
+  function_code      module_code  NOT NULL,
+  payer_user_id      UUID         NOT NULL,
+  billing_group_id   UUID         NULL,
+  source_invoice_id  UUID         NOT NULL,
+  period_start       TIMESTAMPTZ  NOT NULL,
+  period_end         TIMESTAMPTZ  NOT NULL,
+  ended_at           TIMESTAMPTZ  NOT NULL,
+  amount             INTEGER      NOT NULL,   -- cents
+  unit_amount        INTEGER      NOT NULL,   -- cents: this module's share of the period's price
+  currency           CHAR(3)      NOT NULL,
+  state              VARCHAR(10)  NOT NULL DEFAULT 'owed',
+  settled_invoice_id UUID         NULL,
+  settled_at         TIMESTAMPTZ  NULL,
+  created_at         TIMESTAMPTZ  NOT NULL DEFAULT now(),
+  updated_at         TIMESTAMPTZ  NOT NULL DEFAULT now(),
+  CONSTRAINT subscription_arrears_pkey PRIMARY KEY (id),
+  CONSTRAINT uq_sa_invoice_entity_code UNIQUE (source_invoice_id, entity_id, function_code),
+  CONSTRAINT fk_sa_entity   FOREIGN KEY (entity_id)          REFERENCES entities (id) ON DELETE CASCADE,
+  CONSTRAINT fk_sa_payer    FOREIGN KEY (payer_user_id)      REFERENCES "user" (id),
+  CONSTRAINT fk_sa_group    FOREIGN KEY (billing_group_id)   REFERENCES payer_billing_group (id) ON DELETE SET NULL,
+  CONSTRAINT fk_sa_source   FOREIGN KEY (source_invoice_id)  REFERENCES subscription_invoice (id),
+  CONSTRAINT fk_sa_settled  FOREIGN KEY (settled_invoice_id) REFERENCES subscription_invoice (id) ON DELETE SET NULL,
+  CONSTRAINT fk_sa_currency FOREIGN KEY (currency)           REFERENCES currency_info (currency_code),
+  CONSTRAINT ck_sa_state    CHECK (state IN ('owed', 'settled')),
+  CONSTRAINT ck_sa_settled  CHECK ((state = 'settled') = (settled_at IS NOT NULL)),
+  CONSTRAINT ck_sa_span     CHECK (period_start <= ended_at AND ended_at <= period_end),
+  CONSTRAINT ck_sa_amount   CHECK (amount >= 0 AND unit_amount >= 0)
+);
+CREATE INDEX idx_sa_owed ON subscription_arrears (entity_id, function_code) WHERE state = 'owed';
+CREATE TRIGGER trg_subscription_arrears_updated BEFORE UPDATE ON subscription_arrears
+  FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
 RESET search_path;

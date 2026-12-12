@@ -1011,6 +1011,31 @@ class ShareLink(models.Model):
         db_table = 'share_link'
 
 
+class SubscriptionArrears(UpdatedAtMixin):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4)
+    entity = models.ForeignKey('Entity', models.CASCADE, db_constraint=False, related_name='+')
+    function_code = PgEnumField('module_code', max_length=15)
+    payer_user = models.ForeignKey('User', models.DO_NOTHING, db_constraint=False, related_name='+')
+    billing_group = models.ForeignKey('PayerBillingGroup', models.SET_NULL, db_constraint=False, related_name='+', null=True, blank=True)
+    source_invoice = models.ForeignKey('SubscriptionInvoice', models.DO_NOTHING, db_constraint=False, related_name='+')
+    period_start = models.DateTimeField()
+    period_end = models.DateTimeField()
+    ended_at = models.DateTimeField()
+    amount = models.IntegerField()
+    unit_amount = models.IntegerField()
+    currency = CharNField(max_length=3)
+    state = models.CharField(max_length=10, db_default='owed')
+    settled_invoice = models.ForeignKey('SubscriptionInvoice', models.SET_NULL, db_constraint=False, related_name='+', null=True, blank=True)
+    settled_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(db_default=Now())
+
+    class Meta:
+        db_table = 'subscription_arrears'
+        constraints = [
+            models.UniqueConstraint(fields=['entity', 'function_code', 'source_invoice'], name='uq_sa_invoice_entity_code'),
+        ]
+
+
 class SubscriptionAuditLog(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4)
     entity = models.ForeignKey('Entity', models.CASCADE, db_constraint=False, related_name='subscription_audit')

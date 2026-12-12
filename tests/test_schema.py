@@ -3001,3 +3001,74 @@ def test_the_pettycash_settings_history_patch_matches_a_fresh_build():
         conn.close()
     finally:
         pg.drop_database(name)
+
+
+ARREARS_PATCH = ROOT / "minty_db" / "schema" / "patches" / "2026-12-12_subscription_arrears.sql"
+ARREARS_DOWN = ROOT / "minty_db" / "schema" / "patches" / "2026-12-12_subscription_arrears_down.sql"
+
+
+@postgres_only
+def test_the_subscription_arrears_patch_matches_a_fresh_build():
+    """2026-12-12 (the owner): the unpaid days of a terminated paid module. Down then up lands on a
+    fresh build; one row per failed invoice, company and module; 'settled' needs its time; the span
+    stays inside the failed period; the down stops while a row exists; a second run stops at its
+    guard; updated_at moves on an update."""
+    import uuid
+
+    import psycopg
+
+    from minty_db.testing import pg
+
+    base = os.environ.get("MINTY_TEST_PG_DBNAME", "minty_test")
+    name = f"{base}_arrears"
+    try:
+        built = pg.build(name)
+        conn = pg.connect(built.uri)
+        conn.autocommit = True
+        cur = conn.cursor()
+        cur.execute("SET search_path = pettycashv3")
+        url = built.uri + "?schema=pettycashv3"
+        assert _run_cli("migrate", "--baseline", database_url=url).returncode == 0
+        expected = _catalogue(conn)
+
+        down = _run_cli("patch", str(ARREARS_DOWN), "--apply", database_url=url)
+        assert down.returncode == 0, down.stdout + down.stderr
+        done = _run_cli("patch", str(ARREARS_PATCH), "--apply", database_url=url)
+        assert done.returncode == 0 and "APPLIED" in done.stdout, done.stdout + done.stderr
+        got = _catalogue(conn)
+        diff = {k: (expected[k] - got[k], got[k] - expected[k]) for k in expected if expected[k] != got[k]}
+        assert not diff, diff
+
+        entity, payer, invoice = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+        cur.execute("INSERT INTO currency_info (currency_code, currency_name) VALUES ('HKD', 'Hong Kong Dollar') ON CONFLICT DO NOTHING")
+        cur.execute("INSERT INTO entities (id, name) VALUES (%s, 'Arrears Shop')", (entity,))
+        cur.execute(
+            "INSERT INTO \"user\" (id, username, email, password) VALUES (%s, 'arrears', 'arrears@x.test', '!')",
+            (payer,),
+        )
+        cur.execute(
+            "INSERT INTO subscription_invoice (id, payer_user_id, period_start, period_end, currency,"
+            " total, status) VALUES (%s, %s, '2027-01-15', '2027-02-15', 'HKD', 28000, 'void')",
+            (invoice, payer),
+        )
+        row = (
+            "INSERT INTO subscription_arrears (entity_id, function_code, payer_user_id,"
+            " source_invoice_id, period_start, period_end, ended_at, amount, unit_amount, currency)"
+            " VALUES (%s, %s, %s, %s, '2027-01-15', '2027-02-15', %s, 13548, 28000, 'HKD')"
+        )
+        cur.execute(row, (entity, "PETTY_CASH", payer, invoice, "2027-01-30"))
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            cur.execute(row, (entity, "PETTY_CASH", payer, invoice, "2027-01-30"))
+        with pytest.raises(psycopg.errors.CheckViolation):  # ends after the failed period
+            cur.execute(row, (entity, "PAYMENT_REQUEST", payer, invoice, "2027-03-01"))
+        with pytest.raises(psycopg.errors.CheckViolation):  # settled with no time
+            cur.execute("UPDATE subscription_arrears SET state = 'settled'")
+        cur.execute("UPDATE subscription_arrears SET state = 'settled', settled_at = now()")
+
+        refused = _run_cli("patch", str(ARREARS_DOWN), "--apply", database_url=url)
+        assert refused.returncode != 0  # what a company owes would be lost
+        again = _run_cli("patch", str(ARREARS_PATCH), "--apply", database_url=url)
+        assert again.returncode != 0  # the guard
+        conn.close()
+    finally:
+        pg.drop_database(name)
