@@ -3629,4 +3629,23 @@ CREATE TRIGGER trg_ebcon_append_only
 -- and its expiry is still audited.
 ALTER TABLE subscription_audit_log ALTER COLUMN payer_user_id DROP NOT NULL;
 
+-- pettycash_settings_history (the user, 2026-12-12; v0.29): every change to the Petty Cash start date
+-- or opening balance (entity_pettycash_settings.start_date / opening_balance) - who, when, old -> new,
+-- one row per field changed. Values as text: the day YYYY-MM-DD, the amount with two places; NULL =
+-- not set. Append-only by use (no code updates or deletes it); goes with the company.
+CREATE TABLE pettycash_settings_history (
+  id         UUID         NOT NULL DEFAULT gen_random_uuid(),
+  entity_id  UUID         NOT NULL,
+  user_id    UUID         NULL,
+  field      VARCHAR(32)  NOT NULL,
+  old_value  TEXT         NULL,
+  new_value  TEXT         NULL,
+  created_at TIMESTAMPTZ  NOT NULL DEFAULT now(),
+  CONSTRAINT pettycash_settings_history_pkey PRIMARY KEY (id),
+  CONSTRAINT fk_psh_entity FOREIGN KEY (entity_id) REFERENCES entities (id) ON DELETE CASCADE,
+  CONSTRAINT fk_psh_user   FOREIGN KEY (user_id)   REFERENCES "user" (id)   ON DELETE SET NULL,
+  CONSTRAINT ck_psh_field  CHECK (field IN ('start_date', 'opening_balance'))
+);
+CREATE INDEX idx_psh_entity_time ON pettycash_settings_history (entity_id, created_at DESC);
+
 RESET search_path;

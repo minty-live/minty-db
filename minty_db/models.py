@@ -818,6 +818,19 @@ class Permission(UpdatedAtMixin):
         db_table = 'permission'
 
 
+class PettycashSettingsHistory(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4)
+    entity = models.ForeignKey('Entity', models.CASCADE, db_constraint=False, related_name='+')
+    user = models.ForeignKey('User', models.SET_NULL, db_constraint=False, related_name='+', null=True, blank=True)
+    field = models.CharField(max_length=32)
+    old_value = models.TextField(null=True, blank=True)
+    new_value = models.TextField(null=True, blank=True)
+    created_at = models.DateTimeField(db_default=Now())
+
+    class Meta:
+        db_table = 'pettycash_settings_history'
+
+
 class Report(UpdatedAtMixin):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4)
     entity = models.ForeignKey('Entity', models.DO_NOTHING, db_constraint=False, related_name='+')

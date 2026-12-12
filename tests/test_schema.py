@@ -2946,3 +2946,57 @@ def test_consent_is_append_only_in_the_database_and_an_audit_row_may_name_no_pay
     finally:
         pg.drop_database(name)
 
+
+SETTINGS_HISTORY_PATCH = ROOT / "minty_db" / "schema" / "patches" / "2026-12-12_pettycash_settings_history.sql"
+SETTINGS_HISTORY_DOWN = ROOT / "minty_db" / "schema" / "patches" / "2026-12-12_pettycash_settings_history_down.sql"
+
+
+def test_the_pettycash_settings_history_patch_matches_a_fresh_build():
+    """2026-12-12 (the user): who changed the Petty Cash start date or opening balance, when, old ->
+    new. Down then up lands on a fresh build; only the two fields; the down stops while a row exists;
+    a second run stops at its guard; the rows go with the company."""
+    import uuid
+
+    import psycopg
+
+    from minty_db.testing import pg
+
+    base = os.environ.get("MINTY_TEST_PG_DBNAME", "minty_test")
+    name = f"{base}_pc_settings_history"
+    try:
+        built = pg.build(name)
+        conn = pg.connect(built.uri)
+        conn.autocommit = True
+        cur = conn.cursor()
+        cur.execute("SET search_path = pettycashv3")
+        url = built.uri + "?schema=pettycashv3"
+        assert _run_cli("migrate", "--baseline", database_url=url).returncode == 0
+        expected = _catalogue(conn)
+
+        down = _run_cli("patch", str(SETTINGS_HISTORY_DOWN), "--apply", database_url=url)
+        assert down.returncode == 0, down.stdout + down.stderr
+        done = _run_cli("patch", str(SETTINGS_HISTORY_PATCH), "--apply", database_url=url)
+        assert done.returncode == 0 and "APPLIED" in done.stdout, done.stdout + done.stderr
+        got = _catalogue(conn)
+        diff = {k: (expected[k] - got[k], got[k] - expected[k]) for k in expected if expected[k] != got[k]}
+        assert not diff, diff
+
+        entity = uuid.uuid4()
+        cur.execute("INSERT INTO entities (id, name) VALUES (%s, 'History Shop')", (entity,))
+        row = "INSERT INTO pettycash_settings_history (entity_id, field, old_value, new_value) VALUES (%s, %s, %s, %s)"
+        cur.execute(row, (entity, "start_date", "2026-12-01", "2026-12-03"))
+        cur.execute(row, (entity, "opening_balance", None, "1000.00"))
+        with pytest.raises(psycopg.errors.CheckViolation):
+            cur.execute(row, (entity, "currency", "HKD", "USD"))
+
+        refused = _run_cli("patch", str(SETTINGS_HISTORY_DOWN), "--apply", database_url=url)
+        assert refused.returncode != 0  # a row would be lost
+        again = _run_cli("patch", str(SETTINGS_HISTORY_PATCH), "--apply", database_url=url)
+        assert again.returncode != 0  # the guard
+
+        cur.execute("DELETE FROM entities WHERE id = %s", (entity,))
+        cur.execute("SELECT count(*) FROM pettycash_settings_history")
+        assert cur.fetchone() == (0,)
+        conn.close()
+    finally:
+        pg.drop_database(name)
