@@ -3072,3 +3072,47 @@ def test_the_subscription_arrears_patch_matches_a_fresh_build():
         conn.close()
     finally:
         pg.drop_database(name)
+
+
+SEVEN_DAYS_PATCH = ROOT / "minty_db" / "schema" / "patches" / "2026-12-12_billing_policy_seven_days.sql"
+SEVEN_DAYS_DOWN = ROOT / "minty_db" / "schema" / "patches" / "2026-12-12_billing_policy_seven_days_down.sql"
+
+
+@postgres_only
+def test_the_billing_policy_seven_days_patch_matches_a_fresh_build():
+    """2026-12-12 (the owner): the past-due window is 7 days with retries on days 1, 3 and 5 (the
+    General Terms' section 7). Down restores the 15-day DEFAULTs; up lands on a fresh build; a
+    second run changes nothing."""
+    from minty_db.testing import pg
+
+    base = os.environ.get("MINTY_TEST_PG_DBNAME", "minty_test")
+    name = f"{base}_seven_days"
+    try:
+        built = pg.build(name)
+        conn = pg.connect(built.uri)
+        conn.autocommit = True
+        cur = conn.cursor()
+        url = built.uri + "?schema=pettycashv3"
+        assert _run_cli("migrate", "--baseline", database_url=url).returncode == 0
+        expected = _catalogue(conn)
+
+        def defaults():
+            cur.execute(
+                "SELECT column_name, column_default FROM information_schema.columns"
+                " WHERE table_schema = 'pettycashv3' AND table_name = 'billing_policy'"
+                " AND column_name IN ('past_due_window_days', 'retry_offsets_days') ORDER BY 1"
+            )
+            return cur.fetchall()
+
+        assert defaults() == [("past_due_window_days", "7"), ("retry_offsets_days", "'1,3,5'::character varying")]
+        down = _run_cli("patch", str(SEVEN_DAYS_DOWN), "--apply", database_url=url)
+        assert down.returncode == 0, down.stdout + down.stderr
+        assert defaults()[0] == ("past_due_window_days", "15")
+        for _ in range(2):
+            done = _run_cli("patch", str(SEVEN_DAYS_PATCH), "--apply", database_url=url)
+            assert done.returncode == 0 and "APPLIED" in done.stdout, done.stdout + done.stderr
+        got = _catalogue(conn)
+        diff = {k: (expected[k] - got[k], got[k] - expected[k]) for k in expected if expected[k] != got[k]}
+        assert not diff, diff
+    finally:
+        pg.drop_database(name)

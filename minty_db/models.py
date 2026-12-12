@@ -312,8 +312,8 @@ class BillingPolicy(UpdatedAtMixin):
     id = models.IntegerField(primary_key=True)
     trial_days = models.IntegerField(db_default=30)
     paid_cancel_access_days = models.IntegerField(db_default=30)
-    past_due_window_days = models.IntegerField(db_default=15)
-    retry_offsets_days = models.CharField(max_length=100, db_default='1,2,3,4,5,6,7,8,9,10,11,12,13')
+    past_due_window_days = models.IntegerField(db_default=7)
+    retry_offsets_days = models.CharField(max_length=100, db_default='1,3,5')
     updated_by = models.CharField(max_length=255, null=True, blank=True)
 
     class Meta:

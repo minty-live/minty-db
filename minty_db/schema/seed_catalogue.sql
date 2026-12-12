@@ -75,9 +75,11 @@ ON CONFLICT (code) DO NOTHING;
 --   trial_days               a module's free trial, in days
 --   paid_cancel_access_days  access kept after a PAID subscription is cancelled
 --   past_due_window_days     how long an unpaid subscription stays past_due before access goes
---                            (CHECK >= 3)
---   retry_offsets_days       the dunning ladder, in days after the invoice. 1..13 is a decision,
---                            not an omission: there is deliberately no day-14 retry.
+--                            (CHECK >= 3). 7 = the General Terms' section 7 (owner, 2026-12-12;
+--                            it was 15)
+--   retry_offsets_days       the dunning ladder, in days after the invoice: days 1, 3 and 5. The
+--                            last retry must leave two days inside the window
+--                            (policy.MIN_SETTLE_GAP_DAYS) or the API falls back to its defaults.
 --
 -- Every value below is also the column's DEFAULT in 01_schema_rebased.sql. They are written out
 -- anyway, because this file is meant to be the readable record of what the numbers are.
@@ -85,7 +87,7 @@ ON CONFLICT (code) DO NOTHING;
 INSERT INTO pettycashv3.billing_policy
   (id, trial_days, paid_cancel_access_days, past_due_window_days, retry_offsets_days, updated_by)
 VALUES
-  (1, 30, 30, 15, '1,2,3,4,5,6,7,8,9,10,11,12,13', 'seed_catalogue.sql')
+  (1, 30, 30, 7, '1,3,5', 'seed_catalogue.sql')
 ON CONFLICT (id) DO NOTHING;
 
 -- --------------------------------------------------------------------------
