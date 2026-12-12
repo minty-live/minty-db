@@ -3583,4 +3583,50 @@ CREATE TABLE entity_view (
 );
 CREATE INDEX idx_entity_view_entity ON entity_view (entity_id);
 
+-- Per-module trial activation and consent history (the owner, 2026-12-11; v0.29).
+-- entity_module_subscription.confirmed_at: when the payer last confirmed this module (Activate with it
+-- ticked, or re-ticked); NULL = not confirmed. Only a confirmed trial converts at trial end - every
+-- other trial row expires. Overwritten on each change; entity_billing_consent keeps the history.
+ALTER TABLE entity_module_subscription
+  ADD COLUMN confirmed_at TIMESTAMPTZ NULL;
+
+-- entity_billing_consent becomes append-only and per module: every activate / cancel / re-activate is
+-- a NEW row for one module, never updated or deleted. A module's consent is its latest row for the
+-- current payer, and it counts only when that row is 'activate'. The rows written before v0.29 are
+-- company-level (function_code and action NULL): kept as history, they authorise nothing. user_id is
+-- the payer; actor_user_id is who pressed; plan_id/amount/currency are what the confirmation showed.
+ALTER TABLE entity_billing_consent
+  DROP CONSTRAINT uq_entity_billing_consent_entity_user,
+  ADD COLUMN function_code module_code NULL,
+  ADD COLUMN action        VARCHAR(10) NULL,
+  ADD COLUMN actor_user_id UUID        NULL,
+  ADD COLUMN plan_id       UUID        NULL,
+  ADD COLUMN amount        INTEGER     NULL,   -- cents
+  ADD COLUMN currency      CHAR(3)     NULL,
+  ADD CONSTRAINT ck_ebcon_action CHECK (action IN ('activate', 'cancel')),
+  ADD CONSTRAINT ck_ebcon_module_action CHECK ((function_code IS NULL) = (action IS NULL)),
+  ADD CONSTRAINT fk_ebcon_actor FOREIGN KEY (actor_user_id) REFERENCES "user" (id) ON DELETE SET NULL,
+  ADD CONSTRAINT fk_ebcon_plan  FOREIGN KEY (plan_id) REFERENCES billing_plan (id);
+CREATE INDEX idx_ebcon_entity_module_time ON entity_billing_consent (entity_id, function_code, created_at);
+
+-- entity_billing_consent is append-only IN THE DATABASE (the owner, 2026-12-12): an UPDATE or DELETE is
+-- refused, except a cascade from deleting the company or person itself (pg_trigger_depth() > 1 - the
+-- FK action is the outer trigger) and the dev reset tools, which set minty.consent_reset = 'on' for
+-- their own transaction (SET LOCAL). No production code deletes a company or a person.
+CREATE FUNCTION entity_billing_consent_append_only() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF pg_trigger_depth() > 1 OR current_setting('minty.consent_reset', true) = 'on' THEN
+    RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+  END IF;
+  RAISE EXCEPTION 'entity_billing_consent is append-only: % refused', TG_OP;
+END $$;
+CREATE TRIGGER trg_ebcon_append_only
+  BEFORE UPDATE OR DELETE ON entity_billing_consent
+  FOR EACH ROW EXECUTE FUNCTION entity_billing_consent_append_only();
+
+-- subscription_audit_log.payer_user_id may be NULL (2026-12-12): a trial nobody activated has no payer,
+-- and its expiry is still audited.
+ALTER TABLE subscription_audit_log ALTER COLUMN payer_user_id DROP NOT NULL;
+
 RESET search_path;

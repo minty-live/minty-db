@@ -2751,3 +2751,198 @@ def test_several_accounts_share_one_xero_account_and_the_patch_matches_a_fresh_b
         conn.close()
     finally:
         pg.drop_database(name)
+
+
+PER_MODULE_CONSENT_PATCH = ROOT / "minty_db" / "schema" / "patches" / "2026-12-11_per_module_consent.sql"
+PER_MODULE_CONSENT_DOWN = ROOT / "minty_db" / "schema" / "patches" / "2026-12-11_per_module_consent_down.sql"
+PER_MODULE_CONSENT_BACKFILL = ROOT / "minty_db" / "schema" / "patches" / "2026-12-11_per_module_consent_backfill.sql"
+
+
+@postgres_only
+def test_the_per_module_consent_patch_matches_a_fresh_build_and_the_backfill_keeps_todays_outcome():
+    """2026-12-11 (the owner): entity_module_subscription.confirmed_at and entity_billing_consent as an
+    append-only per-module history. Down then up lands on a fresh build; a second run stops at its
+    guard. The backfill confirms the consented trial (keeping the old consent's time), writes one
+    'activate' row for it and for the paid module, nothing for the cancelled trial, keeps the
+    company row, and refuses a second run."""
+    import uuid
+
+    from minty_db.testing import pg
+
+    base = os.environ.get("MINTY_TEST_PG_DBNAME", "minty_test")
+    name = f"{base}_per_module_consent"
+    try:
+        built = pg.build(name)
+        conn = pg.connect(built.uri)
+        conn.autocommit = True
+        url = built.uri + "?schema=pettycashv3"
+        assert _run_cli("migrate", "--baseline", database_url=url).returncode == 0
+        expected = _catalogue(conn)
+        assert any(t == "entity_module_subscription" and c == "confirmed_at" for t, c, *_ in expected["columns"])
+
+        down = _run_cli("patch", str(PER_MODULE_CONSENT_DOWN), "--apply", database_url=url)
+        assert down.returncode == 0, down.stdout + down.stderr
+
+        # Today's shape: one company row per (entity, payer), three module rows.
+        cur = conn.cursor()
+        cur.execute("SET search_path TO pettycashv3")
+        payer, company = uuid.uuid4(), uuid.uuid4()
+        cur.execute(
+            "INSERT INTO \"user\" (id, username, email, password) VALUES (%s, 'payer', 'payer@x.test', '!')",
+            (payer,),
+        )
+        cur.execute("INSERT INTO entities (id, name) VALUES (%s, 'Consent Co')", (company,))
+        cur.execute(
+            "INSERT INTO entity_billing_consent (entity_id, user_id, source, created_at) "
+            "VALUES (%s, %s, 'confirmed', '2026-12-01T10:00:00Z')",
+            (company, payer),
+        )
+        rows = {
+            "PETTY_CASH": ("trial", None),
+            "PAYMENT_REQUEST": ("scheduled_cancel", None),
+            "CRM": ("active", "2026-11-01T00:00:00Z"),
+        }
+        cur.execute("SELECT unnest(enum_range(NULL::module_code))::text")
+        codes = {r[0] for r in cur.fetchall()}
+        rows = {k: v for k, v in rows.items() if k in codes}
+        assert {"PETTY_CASH", "PAYMENT_REQUEST"} <= set(rows)
+        paid = next((k for k, v in rows.items() if v[0] == "active"), None)
+        # The catalogue the backfill prices from (a fresh build carries none).
+        cur.execute("INSERT INTO currency_info (currency_code, currency_name) VALUES ('HKD', 'Hong Kong Dollar')")
+        cur.execute(
+            "INSERT INTO billing_plan (code, display_name, amount, currency) VALUES "
+            "('PETTY_CASH', 'Petty Cash', 28000, 'HKD'), "
+            "('PAYMENT_REQUEST', 'Payment Request', 28000, 'HKD'), "
+            "('PAYMENT_REQUEST+PETTY_CASH', 'Super Minty', 40000, 'HKD')"
+        )
+        for code, (phase, billed) in rows.items():
+            cur.execute(
+                "INSERT INTO entity_module_subscription (entity_id, function_code, payer_user_id, phase, "
+                "trial_end, first_billed_at) VALUES (%s, %s, %s, %s, '2027-01-10T00:00:00Z', %s)",
+                (company, code, payer, phase, billed),
+            )
+        cur.execute("RESET search_path")
+
+        done = _run_cli("patch", str(PER_MODULE_CONSENT_PATCH), "--apply", database_url=url)
+        assert done.returncode == 0 and "APPLIED" in done.stdout, done.stdout + done.stderr
+        got = _catalogue(conn)
+        diff = {k: (expected[k] - got[k], got[k] - expected[k]) for k in expected if expected[k] != got[k]}
+        assert not diff, diff
+        again = _run_cli("patch", str(PER_MODULE_CONSENT_PATCH), "--apply", database_url=url)
+        assert again.returncode != 0 and "already in this schema" in again.stdout + again.stderr
+
+        filled = _run_cli("patch", str(PER_MODULE_CONSENT_BACKFILL), "--apply", database_url=url)
+        assert filled.returncode == 0 and "APPLIED" in filled.stdout, filled.stdout + filled.stderr
+        cur.execute("SET search_path TO pettycashv3")
+        cur.execute("SELECT function_code::text, confirmed_at::text FROM entity_module_subscription ORDER BY 1")
+        confirmed = dict(cur.fetchall())
+        assert confirmed["PETTY_CASH"] is not None and confirmed["PETTY_CASH"].startswith("2026-12-01")
+        assert confirmed["PAYMENT_REQUEST"] is None
+        if paid:
+            assert confirmed[paid] is None
+        # The plan shown: the set continuing after the backfill - Petty Cash alone here (the paid
+        # module, when the enum has one, joins it only if its plan exists; priced from the catalogue).
+        cur.execute(
+            "SELECT DISTINCT c.amount, c.currency::text, p.code FROM entity_billing_consent c "
+            "LEFT JOIN billing_plan p ON p.id = c.plan_id WHERE c.function_code IS NOT NULL"
+        )
+        shown = cur.fetchall()
+        if not paid:
+            assert shown == [(28000, "HKD", "PETTY_CASH")], shown
+        cur.execute(
+            "SELECT function_code::text, action, source, actor_user_id = user_id, created_at::date::text "
+            "FROM entity_billing_consent WHERE function_code IS NOT NULL ORDER BY 1"
+        )
+        want = sorted(
+            [("PETTY_CASH", "activate", "confirmed", True, "2026-12-01")]
+            + ([(paid, "activate", "confirmed", True, "2026-12-01")] if paid else [])
+        )
+        assert sorted(cur.fetchall()) == want
+        cur.execute("SELECT count(*) FROM entity_billing_consent WHERE function_code IS NULL")
+        assert cur.fetchone() == (1,)
+        cur.execute("RESET search_path")
+        twice = _run_cli("patch", str(PER_MODULE_CONSENT_BACKFILL), "--apply", database_url=url)
+        assert twice.returncode != 0 and "backfill has run" in twice.stdout + twice.stderr
+
+        cur.execute("SET search_path TO pettycashv3")
+        with pytest.raises(Exception, match="ck_ebcon_module_action"):
+            cur.execute(
+                "INSERT INTO entity_billing_consent (entity_id, user_id, source, function_code) "
+                "VALUES (%s, %s, 'confirmed', 'PETTY_CASH')",
+                (company, payer),
+            )
+        conn.close()
+    finally:
+        pg.drop_database(name)
+
+
+@postgres_only
+def test_consent_is_append_only_in_the_database_and_an_audit_row_may_name_no_payer():
+    """2026-12-12 (the owner): entity_billing_consent refuses an UPDATE or DELETE - except a cascade
+    from deleting the company or the person, and a dev reset that sets minty.consent_reset for its
+    own transaction. subscription_audit_log.payer_user_id may be NULL (a trial nobody activated)."""
+    import uuid
+
+    from minty_db.testing import pg
+
+    base = os.environ.get("MINTY_TEST_PG_DBNAME", "minty_test")
+    name = f"{base}_consent_append_only"
+    try:
+        built = pg.build(name)
+        conn = pg.connect(built.uri)
+        conn.autocommit = True
+        cur = conn.cursor()
+        cur.execute("SET search_path TO pettycashv3")
+        payer, other, company = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+        for uid, mail in ((payer, "p"), (other, "o")):
+            cur.execute(
+                "INSERT INTO \"user\" (id, username, email, password) VALUES (%s, %s, %s, '!')",
+                (uid, mail, f"{mail}@x.test"),
+            )
+        cur.execute("INSERT INTO entities (id, name) VALUES (%s, 'Append Co')", (company,))
+        insert = (
+            "INSERT INTO entity_billing_consent (entity_id, user_id, source, function_code, action, "
+            "actor_user_id) VALUES (%s, %s, 'confirmed', 'PETTY_CASH', 'activate', %s)"
+        )
+        cur.execute(insert, (company, payer, other))
+
+        with pytest.raises(Exception, match="append-only"):
+            cur.execute("UPDATE entity_billing_consent SET action = 'cancel'")
+        with pytest.raises(Exception, match="append-only"):
+            cur.execute("DELETE FROM entity_billing_consent")
+
+        # A cascade is not refused: deleting the actor nulls it, deleting the company removes the rows.
+        cur.execute('DELETE FROM "user" WHERE id = %s', (other,))
+        cur.execute("SELECT actor_user_id FROM entity_billing_consent")
+        assert cur.fetchall() == [(None,)]
+        cur.execute("DELETE FROM entities WHERE id = %s", (company,))
+        cur.execute("SELECT count(*) FROM entity_billing_consent")
+        assert cur.fetchone() == (0,)
+
+        # A dev reset may clear rows, for its own transaction only.
+        cur.execute("INSERT INTO entities (id, name) VALUES (%s, 'Append Co')", (company,))
+        cur.execute(insert, (company, payer, payer))
+        conn.autocommit = False
+        cur.execute("SET LOCAL minty.consent_reset = 'on'")
+        cur.execute("DELETE FROM entity_billing_consent")
+        conn.commit()
+        conn.autocommit = True
+        cur.execute(
+            "INSERT INTO entity_billing_consent (entity_id, user_id, source) VALUES (%s, %s, 'confirmed')",
+            (company, payer),
+        )
+        with pytest.raises(Exception, match="append-only"):
+            cur.execute("DELETE FROM entity_billing_consent")
+
+        # An audit row with no payer.
+        cur.execute(
+            "INSERT INTO subscription_audit_log (entity_id, function_code, payer_user_id, action, outcome) "
+            "VALUES (%s, 'PETTY_CASH', NULL, 'trial_expired', 'succeeded')",
+            (company,),
+        )
+        cur.execute("SELECT count(*) FROM subscription_audit_log WHERE payer_user_id IS NULL")
+        assert cur.fetchone() == (1,)
+        conn.close()
+    finally:
+        pg.drop_database(name)
+

@@ -508,12 +508,15 @@ class EntityBillingConsent(models.Model):
     user = models.ForeignKey('User', models.CASCADE, db_constraint=False, related_name='billing_consents')
     source = models.CharField(max_length=20)
     created_at = models.DateTimeField(db_default=Now())
+    function_code = PgEnumField('module_code', max_length=15, null=True, blank=True)
+    action = models.CharField(max_length=10, null=True, blank=True)
+    actor_user = models.ForeignKey('User', models.SET_NULL, db_constraint=False, related_name='+', null=True, blank=True)
+    plan = models.ForeignKey('BillingPlan', models.DO_NOTHING, db_constraint=False, related_name='+', null=True, blank=True)
+    amount = models.IntegerField(null=True, blank=True)
+    currency = CharNField(max_length=3, null=True, blank=True)
 
     class Meta:
         db_table = 'entity_billing_consent'
-        constraints = [
-            models.UniqueConstraint(fields=['entity', 'user'], name='uq_entity_billing_consent_entity_user'),
-        ]
 
 
 class EntityBillingGroup(UpdatedAtMixin):
@@ -596,6 +599,7 @@ class EntityModuleSubscription(UpdatedAtMixin):
     extension_amount = models.IntegerField(null=True, blank=True)
     extension_state = PgEnumField('extension_state', max_length=8, null=True, blank=True)
     created_at = models.DateTimeField(db_default=Now())
+    confirmed_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         db_table = 'entity_module_subscription'
@@ -998,7 +1002,7 @@ class SubscriptionAuditLog(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4)
     entity = models.ForeignKey('Entity', models.CASCADE, db_constraint=False, related_name='subscription_audit')
     function_code = PgEnumField('module_code', max_length=15)
-    payer_user = models.ForeignKey('User', models.DO_NOTHING, db_constraint=False, related_name='+')
+    payer_user = models.ForeignKey('User', models.DO_NOTHING, db_constraint=False, related_name='+', null=True, blank=True)
     actor_user = models.ForeignKey('User', models.SET_NULL, db_constraint=False, related_name='+', null=True, blank=True)
     action = models.CharField(max_length=40)
     phase_before = PgEnumField('subscription_phase', max_length=16, null=True, blank=True)
