@@ -2354,7 +2354,13 @@ CREATE TABLE pettycash_test.subscription_transfer (
   id                      UUID                            NOT NULL DEFAULT gen_random_uuid(),
   entity_id               UUID                            NOT NULL,
   from_user_id            UUID                            NOT NULL,
-  to_user_id              UUID                            NOT NULL,
+  -- NULL only while the offer waits on an invitation (invite + transfer, the owner 2026-12-12):
+  -- the person has no Minty account, or is not yet in this entity's team, until they accept.
+  -- The accept fills it in. ck_st_recipient: one of the two always names who it is for.
+  to_user_id              UUID                            NULL,
+  -- The admin invitation sent WITH this offer (one email, the transfer's). Accepting the
+  -- transfer accepts it; declining, withdrawing or expiry closes it.
+  invitation_id           UUID                            NULL,
   status                  pettycash_test.transfer_status  NOT NULL,
   created_at              TIMESTAMPTZ                     NOT NULL DEFAULT now(),
   expires_at              TIMESTAMPTZ                     NOT NULL,
@@ -2381,7 +2387,9 @@ CREATE TABLE pettycash_test.subscription_transfer (
   CONSTRAINT subscription_transfer_pkey PRIMARY KEY (id),
   CONSTRAINT fk_st_entity FOREIGN KEY (entity_id)    REFERENCES pettycash_test.entities (id) ON DELETE CASCADE,
   CONSTRAINT fk_st_from   FOREIGN KEY (from_user_id) REFERENCES pettycash_test.user (id),
-  CONSTRAINT fk_st_to     FOREIGN KEY (to_user_id)   REFERENCES pettycash_test.user (id)
+  CONSTRAINT fk_st_to     FOREIGN KEY (to_user_id)   REFERENCES pettycash_test.user (id),
+  CONSTRAINT fk_st_invitation FOREIGN KEY (invitation_id) REFERENCES pettycash_test.invitation (id) ON DELETE SET NULL,
+  CONSTRAINT ck_st_recipient CHECK (to_user_id IS NOT NULL OR invitation_id IS NOT NULL)
 );
 
 -- 2.55 subscription_audit_log
@@ -2522,6 +2530,7 @@ CREATE INDEX idx_si_group                 ON pettycash_test.subscription_invoice
 CREATE INDEX idx_sil_invoice              ON pettycash_test.subscription_invoice_line (invoice_id);
 CREATE INDEX idx_sil_entity               ON pettycash_test.subscription_invoice_line (entity_id);
 CREATE INDEX idx_st_entity                ON pettycash_test.subscription_transfer (entity_id);
+CREATE INDEX idx_st_invitation            ON pettycash_test.subscription_transfer (invitation_id) WHERE invitation_id IS NOT NULL;
 CREATE INDEX idx_sal_entity               ON pettycash_test.subscription_audit_log (entity_id);
 CREATE INDEX idx_sel_user                 ON pettycash_test.subscription_email_log (user_id);
 CREATE INDEX idx_tc_user                  ON pettycash_test.terms_consent (user_id);

@@ -3119,3 +3119,68 @@ def test_the_billing_policy_seven_days_patch_matches_a_fresh_build():
         assert not diff, diff
     finally:
         pg.drop_database(name)
+
+
+TRANSFER_INVITATION_PATCH = ROOT / "minty_db" / "schema" / "patches" / "2026-12-12_transfer_invitation.sql"
+TRANSFER_INVITATION_DOWN = ROOT / "minty_db" / "schema" / "patches" / "2026-12-12_transfer_invitation_down.sql"
+
+
+@postgres_only
+def test_the_transfer_invitation_patch_matches_a_fresh_build():
+    """2026-12-12 (the owner): invite + transfer in one step. Down then up lands on a fresh build;
+    an offer may wait on an invitation with no recipient account, but never on neither; deleting
+    the invitation leaves the offer's recipient required again; the down stops while an
+    invitation-only offer exists; a second run stops at its guard."""
+    import uuid
+
+    import psycopg
+
+    from minty_db.testing import pg
+
+    base = os.environ.get("MINTY_TEST_PG_DBNAME", "minty_test")
+    name = f"{base}_xferinv"
+    try:
+        built = pg.build(name)
+        conn = pg.connect(built.uri)
+        conn.autocommit = True
+        cur = conn.cursor()
+        cur.execute("SET search_path = pettycashv3")
+        url = built.uri + "?schema=pettycashv3"
+        assert _run_cli("migrate", "--baseline", database_url=url).returncode == 0
+        expected = _catalogue(conn)
+
+        down = _run_cli("patch", str(TRANSFER_INVITATION_DOWN), "--apply", database_url=url)
+        assert down.returncode == 0, down.stdout + down.stderr
+        done = _run_cli("patch", str(TRANSFER_INVITATION_PATCH), "--apply", database_url=url)
+        assert done.returncode == 0 and "APPLIED" in done.stdout, done.stdout + done.stderr
+        got = _catalogue(conn)
+        diff = {k: (expected[k] - got[k], got[k] - expected[k]) for k in expected if expected[k] != got[k]}
+        assert not diff, diff
+
+        entity, payer, invitation = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+        cur.execute("INSERT INTO entities (id, name) VALUES (%s, 'Handover Shop')", (entity,))
+        cur.execute(
+            "INSERT INTO \"user\" (id, username, email, password) VALUES (%s, 'payer', 'payer@x.test', '!')",
+            (payer,),
+        )
+        cur.execute(
+            "INSERT INTO invitation (id, entity_id, email, role, token) VALUES (%s, %s, 'new@x.test', 'admin', 'tok')",
+            (invitation, entity),
+        )
+        offer = (
+            "INSERT INTO subscription_transfer (entity_id, from_user_id, to_user_id, invitation_id, status,"
+            " expires_at) VALUES (%s, %s, NULL, %s, 'pending', now() + interval '7 days')"
+        )
+        with pytest.raises(psycopg.errors.CheckViolation):  # for nobody
+            cur.execute(offer, (entity, payer, None))
+        cur.execute(offer, (entity, payer, invitation))
+
+        refused = _run_cli("patch", str(TRANSFER_INVITATION_DOWN), "--apply", database_url=url)
+        assert refused.returncode != 0  # an offer still waits on its invitation
+        again = _run_cli("patch", str(TRANSFER_INVITATION_PATCH), "--apply", database_url=url)
+        assert again.returncode != 0  # the guard
+        with pytest.raises(psycopg.errors.CheckViolation):  # SET NULL would leave it for nobody
+            cur.execute("DELETE FROM invitation WHERE id = %s", (invitation,))
+        conn.close()
+    finally:
+        pg.drop_database(name)
