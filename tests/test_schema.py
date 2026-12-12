@@ -3040,7 +3040,10 @@ def test_the_subscription_arrears_patch_matches_a_fresh_build():
         assert not diff, diff
 
         entity, payer, invoice = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
-        cur.execute("INSERT INTO currency_info (currency_code, currency_name) VALUES ('HKD', 'Hong Kong Dollar') ON CONFLICT DO NOTHING")
+        cur.execute(
+            "INSERT INTO currency_info (currency_code, currency_name)"
+            " VALUES ('HKD', 'Hong Kong Dollar') ON CONFLICT DO NOTHING"
+        )
         cur.execute("INSERT INTO entities (id, name) VALUES (%s, 'Arrears Shop')", (entity,))
         cur.execute(
             "INSERT INTO \"user\" (id, username, email, password) VALUES (%s, 'arrears', 'arrears@x.test', '!')",
