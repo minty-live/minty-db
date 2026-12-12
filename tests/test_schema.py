@@ -2951,6 +2951,7 @@ SETTINGS_HISTORY_PATCH = ROOT / "minty_db" / "schema" / "patches" / "2026-12-12_
 SETTINGS_HISTORY_DOWN = ROOT / "minty_db" / "schema" / "patches" / "2026-12-12_pettycash_settings_history_down.sql"
 
 
+@postgres_only
 def test_the_pettycash_settings_history_patch_matches_a_fresh_build():
     """2026-12-12 (the user): who changed the Petty Cash start date or opening balance, when, old ->
     new. Down then up lands on a fresh build; only the two fields; the down stops while a row exists;
