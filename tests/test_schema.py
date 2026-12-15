@@ -3079,17 +3079,20 @@ def test_the_subscription_arrears_patch_matches_a_fresh_build():
 
 SEVEN_DAYS_PATCH = ROOT / "minty_db" / "schema" / "patches" / "2026-12-12_billing_policy_seven_days.sql"
 SEVEN_DAYS_DOWN = ROOT / "minty_db" / "schema" / "patches" / "2026-12-12_billing_policy_seven_days_down.sql"
+FIFTEEN_DAYS_PATCH = ROOT / "minty_db" / "schema" / "patches" / "2026-12-15_billing_policy_fifteen_days.sql"
+FIFTEEN_DAYS_DOWN = ROOT / "minty_db" / "schema" / "patches" / "2026-12-15_billing_policy_fifteen_days_down.sql"
 
 
 @postgres_only
-def test_the_billing_policy_seven_days_patch_matches_a_fresh_build():
-    """2026-12-12 (the owner): the past-due window is 7 days with retries on days 1, 3 and 5 (the
-    General Terms' section 7). Down restores the 15-day DEFAULTs; up lands on a fresh build; a
-    second run changes nothing."""
+def test_the_billing_policy_fifteen_days_patch_matches_a_fresh_build():
+    """2026-12-15 (the owner): the past-due window is 15 days with retries on days 1, 4, 7, 10 and
+    13 (it was 7 / 1,3,5 from 2026-12-12). A fresh build has it. The 2026-12-12 patch, and the
+    new patch's down, give the seven-day DEFAULTs; the 2026-12-12 down the old 15 / 1..13; the new
+    patch lands on a fresh build again, and a second run changes nothing."""
     from minty_db.testing import pg
 
     base = os.environ.get("MINTY_TEST_PG_DBNAME", "minty_test")
-    name = f"{base}_seven_days"
+    name = f"{base}_fifteen_days"
     try:
         built = pg.build(name)
         conn = pg.connect(built.uri)
@@ -3107,12 +3110,18 @@ def test_the_billing_policy_seven_days_patch_matches_a_fresh_build():
             )
             return cur.fetchall()
 
-        assert defaults() == [("past_due_window_days", "7"), ("retry_offsets_days", "'1,3,5'::character varying")]
-        down = _run_cli("patch", str(SEVEN_DAYS_DOWN), "--apply", database_url=url)
-        assert down.returncode == 0, down.stdout + down.stderr
-        assert defaults()[0] == ("past_due_window_days", "15")
+        fresh = [("past_due_window_days", "15"), ("retry_offsets_days", "'1,4,7,10,13'::character varying")]
+        seven = [("past_due_window_days", "7"), ("retry_offsets_days", "'1,3,5'::character varying")]
+        assert defaults() == fresh
+        for back in (SEVEN_DAYS_PATCH, FIFTEEN_DAYS_DOWN):
+            down = _run_cli("patch", str(back), "--apply", database_url=url)
+            assert down.returncode == 0, down.stdout + down.stderr
+            assert defaults() == seven
+        old = _run_cli("patch", str(SEVEN_DAYS_DOWN), "--apply", database_url=url)
+        assert old.returncode == 0, old.stdout + old.stderr
+        assert defaults()[0] == ("past_due_window_days", "15") and defaults() != fresh
         for _ in range(2):
-            done = _run_cli("patch", str(SEVEN_DAYS_PATCH), "--apply", database_url=url)
+            done = _run_cli("patch", str(FIFTEEN_DAYS_PATCH), "--apply", database_url=url)
             assert done.returncode == 0 and "APPLIED" in done.stdout, done.stdout + done.stderr
         got = _catalogue(conn)
         diff = {k: (expected[k] - got[k], got[k] - expected[k]) for k in expected if expected[k] != got[k]}
