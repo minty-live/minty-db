@@ -1474,6 +1474,10 @@ CREATE TABLE pettycash_test.entity_pettycash_settings (
   opening_skipped_at          TIMESTAMPTZ   NULL,
   pettycash_account_id        UUID          NULL,
   bank_account_id             UUID          NULL,
+  -- the bank a company cash addition comes FROM (2026-12-21, the user: it may differ from the bank
+  -- the day's deposit goes to, bank_account_id; it may not be the petty cash account). NULL = not
+  -- chosen; the patch copied each company's deposit bank in.
+  cash_addition_bank_account_id UUID        NULL,
   cash_sale_account_id        UUID          NULL,
   -- the other two sales accounts' codes (owner, 2026-11-17): Sales - Electronic Payment and
   -- Sales - Delivery, as cash_sale_account_id is Sales - Cash's; the day's sales invoice line each
@@ -1491,6 +1495,7 @@ CREATE TABLE pettycash_test.entity_pettycash_settings (
   CONSTRAINT fk_eps_entity        FOREIGN KEY (entity_id)                   REFERENCES pettycash_test.entities (id)          ON DELETE CASCADE,
   CONSTRAINT fk_eps_pettycash_acct FOREIGN KEY (pettycash_account_id)       REFERENCES pettycash_test.account_info (id)      ON DELETE SET NULL,
   CONSTRAINT fk_eps_bank_acct      FOREIGN KEY (bank_account_id)            REFERENCES pettycash_test.account_info (id)      ON DELETE SET NULL,
+  CONSTRAINT fk_eps_cash_add_bank_acct FOREIGN KEY (cash_addition_bank_account_id) REFERENCES pettycash_test.account_info (id) ON DELETE SET NULL,
   CONSTRAINT fk_eps_cashsale_acct  FOREIGN KEY (cash_sale_account_id)       REFERENCES pettycash_test.account_info (id)      ON DELETE SET NULL,
   CONSTRAINT fk_eps_elecsale_acct  FOREIGN KEY (electronic_sale_account_id) REFERENCES pettycash_test.account_info (id)      ON DELETE SET NULL,
   CONSTRAINT fk_eps_delsale_acct   FOREIGN KEY (delivery_sale_account_id)   REFERENCES pettycash_test.account_info (id)      ON DELETE SET NULL,

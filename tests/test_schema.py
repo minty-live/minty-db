@@ -3249,3 +3249,66 @@ def test_the_notice_dismissal_patch_matches_a_fresh_build():
         conn.close()
     finally:
         pg.drop_database(name)
+
+
+CASH_ADDITION_BANK_PATCH = ROOT / "minty_db" / "schema" / "patches" / "2026-12-21_cash_addition_bank.sql"
+CASH_ADDITION_BANK_DOWN = ROOT / "minty_db" / "schema" / "patches" / "2026-12-21_cash_addition_bank_down.sql"
+
+
+@postgres_only
+def test_the_cash_addition_bank_patch_matches_a_fresh_build_and_copies_the_deposit_bank():
+    """2026-12-21 (the user): entity_pettycash_settings.cash_addition_bank_account_id - the bank a
+    company cash addition comes from. Down then up lands on a fresh build; the patch copies each
+    company's deposit bank in (none stays NULL); deleting the account sets it NULL; a second run
+    stops at its guard."""
+    import uuid
+
+    from minty_db.testing import pg
+
+    base = os.environ.get("MINTY_TEST_PG_DBNAME", "minty_test")
+    name = f"{base}_cash_add_bank"
+    try:
+        built = pg.build(name)
+        conn = pg.connect(built.uri)
+        conn.autocommit = True
+        cur = conn.cursor()
+        cur.execute("SET search_path = pettycashv3")
+        url = built.uri + "?schema=pettycashv3"
+        assert _run_cli("migrate", "--baseline", database_url=url).returncode == 0
+        expected = _catalogue(conn)
+
+        down = _run_cli("patch", str(CASH_ADDITION_BANK_DOWN), "--apply", database_url=url)
+        assert down.returncode == 0, down.stdout + down.stderr
+
+        banked, unbanked, bank = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+        cur.execute("INSERT INTO entities (id, name) VALUES (%s, 'Shop'), (%s, 'Kiosk')", (banked, unbanked))
+        cur.execute(
+            "INSERT INTO account_info (id, entity_id, type, name, account_type) "
+            "VALUES (%s, %s, 'BANK', 'HSBC', 'bank')",
+            (bank, banked),
+        )
+        cur.execute(
+            "INSERT INTO entity_pettycash_settings (entity_id, bank_account_id) VALUES (%s, %s), (%s, NULL)",
+            (banked, bank, unbanked),
+        )
+
+        done = _run_cli("patch", str(CASH_ADDITION_BANK_PATCH), "--apply", database_url=url)
+        assert done.returncode == 0 and "APPLIED" in done.stdout, done.stdout + done.stderr
+        got = _catalogue(conn)
+        diff = {k: (expected[k] - got[k], got[k] - expected[k]) for k in expected if expected[k] != got[k]}
+        assert not diff, diff
+
+        cur.execute("SELECT entity_id, cash_addition_bank_account_id FROM entity_pettycash_settings ORDER BY entity_id")
+        assert dict(cur.fetchall()) == {banked: bank, unbanked: None}
+
+        cur.execute("DELETE FROM account_info WHERE id = %s", (bank,))
+        cur.execute(
+            "SELECT cash_addition_bank_account_id FROM entity_pettycash_settings WHERE entity_id = %s", (banked,)
+        )
+        assert cur.fetchone()[0] is None
+
+        again = _run_cli("patch", str(CASH_ADDITION_BANK_PATCH), "--apply", database_url=url)
+        assert again.returncode != 0 and "already in this schema" in again.stdout + again.stderr
+        conn.close()
+    finally:
+        pg.drop_database(name)

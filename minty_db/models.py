@@ -615,6 +615,7 @@ class EntityPettycashSettings(UpdatedAtMixin):
     opening_skipped_at = models.DateTimeField(null=True, blank=True)
     pettycash_account = models.ForeignKey('AccountInfo', models.SET_NULL, db_constraint=False, related_name='+', null=True, blank=True)
     bank_account = models.ForeignKey('AccountInfo', models.SET_NULL, db_constraint=False, related_name='+', null=True, blank=True)
+    cash_addition_bank_account = models.ForeignKey('AccountInfo', models.SET_NULL, db_constraint=False, related_name='+', null=True, blank=True)
     cash_sale_account = models.ForeignKey('AccountInfo', models.SET_NULL, db_constraint=False, related_name='+', null=True, blank=True)
     electronic_sale_account = models.ForeignKey('AccountInfo', models.SET_NULL, db_constraint=False, related_name='+', null=True, blank=True)
     delivery_sale_account = models.ForeignKey('AccountInfo', models.SET_NULL, db_constraint=False, related_name='+', null=True, blank=True)
