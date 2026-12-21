@@ -3321,3 +3321,114 @@ def test_the_cash_addition_bank_patch_matches_a_fresh_build_and_copies_the_depos
         conn.close()
     finally:
         pg.drop_database(name)
+
+
+COA_RENUMBER_PATCH = ROOT / "minty_db" / "schema" / "patches" / "2026-12-21_coa_14dec_renumber.sql"
+
+
+@postgres_only
+def test_the_coa_renumber_patch_moves_template_rows_by_name_and_refuses_a_clash():
+    """2026-12-21 (the owner): the accounting team's final chart (14 Dec 2026). A DATA patch: a
+    company's active Auto Fill rows move to the new code and name by type and name (not by code),
+    lose their description, and take the Bill module's copy with them; a row with no match keeps its
+    code; a person's own row on a code the chart takes moves to the next free code (Olive & Vine's
+    6901 and 6902 became 6913 and 6914), any other is untouched, and so is a row linked to Xero; a
+    clash left refuses the whole patch; the schema is untouched and a second run changes nothing."""
+    import uuid
+
+    from minty_db.testing import pg
+
+    base = os.environ.get("MINTY_TEST_PG_DBNAME", "minty_test")
+    name = f"{base}_coa_renumber"
+    try:
+        built = pg.build(name)
+        conn = pg.connect(built.uri)
+        conn.autocommit = True
+        url = built.uri + "?schema=pettycashv3"
+        assert _run_cli("migrate", "--baseline", database_url=url).returncode == 0
+        expected = _catalogue(conn)
+        cur = conn.cursor()
+        cur.execute("SET search_path TO pettycashv3")
+
+        shop, clash = uuid.uuid4(), uuid.uuid4()
+        cur.execute(
+            "INSERT INTO entities (id, name, setup_mode) VALUES (%s, 'Shop', 'minty'), (%s, 'Clash', 'minty')",
+            (shop, clash),
+        )
+        ids = {}
+
+        def account(entity, key, code, label, xero_type, kind, source="template", xero=None, desc="old words"):
+            ids[key] = uuid.uuid4()
+            cur.execute(
+                "INSERT INTO account_info (id, entity_id, code, name, type, account_type, source, description, "
+                "xero_account_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (ids[key], entity, code, label, xero_type, kind, source, desc, xero),
+            )
+
+        account(shop, "rent", "6003", "Rent", "EXPENSE", "expense")
+        account(shop, "short", "6901", "Cash Over / Short", "EXPENSE", "expense")
+        account(shop, "office", "6020", "Office Supplies", "EXPENSE", "expense")
+        account(shop, "freight", "5001", "Delivery and Transportation Expense", "DIRECTCOSTS", "direct_costs")
+        account(shop, "income", "4003", "Other Income", "SALES", "sales")
+        account(shop, "hall", "6004", "Hall Expense", "EXPENSE", "expense")
+        account(shop, "phone", "6002", "Telephone and Internet", "EXPENSE", "expense")
+        account(shop, "own", "6500", "Flowers", "EXPENSE", "expense", source="user")
+        account(shop, "meal", "6901", "Meal expense", "EXPENSE", "expense", source="user")
+        account(shop, "part", "6903", "Salaries - Part time", "EXPENSE", "expense", source="user")
+        account(shop, "linked", "6011", "Marketing & Advertising", "EXPENSE", "expense", xero="xero-1")
+        cur.execute(
+            "INSERT INTO entity_bill_account_xero (entity_id, account_code, account_name, account_type, "
+            "xero_account_id) VALUES (%s, '5001', 'Delivery and Transportation Expense', 'DIRECTCOSTS', ''), "
+            "(%s, '6003', 'Rent', 'EXPENSE', ''), (%s, '6901', 'Meal expense', 'EXPENSE', '')",
+            (shop, shop, shop),
+        )
+        # Clash: an old-chart row with no match already sits on 6101, so Rent cannot move there.
+        account(clash, "clash_rent", "6003", "Rent", "EXPENSE", "expense")
+        account(clash, "clash_hall", "6101", "Hall Expense", "EXPENSE", "expense")
+
+        def row(key):
+            cur.execute(
+                "SELECT code, name, account_type::text, type, description FROM account_info WHERE id = %s",
+                (ids[key],),
+            )
+            return cur.fetchone()
+
+        refused = _run_cli("patch", str(COA_RENUMBER_PATCH), "--apply", database_url=url)
+        out = refused.stdout + refused.stderr
+        assert refused.returncode != 0 and "two active accounts" in out and "Clash: code 6101" in out
+        assert row("rent") == ("6003", "Rent", "expense", "EXPENSE", "old words")
+        cur.execute("UPDATE account_info SET code = '6004' WHERE id = %s", (ids["clash_hall"],))
+
+        done = _run_cli("patch", str(COA_RENUMBER_PATCH), "--apply", database_url=url)
+        assert done.returncode == 0 and "APPLIED" in done.stdout, done.stdout + done.stderr
+        assert row("rent") == ("6101", "Rent", "expense", "EXPENSE", None)
+        assert row("short") == ("6998", "Cash over/shortage", "expense", "EXPENSE", None)
+        assert row("office") == ("6901", "Supplies and Consumables", "expense", "EXPENSE", None)
+        assert row("freight") == ("6903", "Freight & Courier", "expense", "EXPENSE", None)
+        assert row("income") == ("4022", "Other income", "sales", "SALES", None)
+        assert row("hall") == ("6004", "Hall Expense", "expense", "EXPENSE", None)
+        assert row("own") == ("6500", "Flowers", "expense", "EXPENSE", "old words")
+        assert row("meal") == ("6913", "Meal expense", "expense", "EXPENSE", "old words")
+        assert row("part") == ("6914", "Salaries - Part time", "expense", "EXPENSE", "old words")
+        assert row("linked") == ("6011", "Marketing & Advertising", "expense", "EXPENSE", "old words")
+        assert row("clash_rent")[:2] == ("6101", "Rent")
+        cur.execute(
+            "SELECT account_code, account_name, account_type FROM entity_bill_account_xero "
+            "WHERE entity_id = %s ORDER BY account_code",
+            (shop,),
+        )
+        assert cur.fetchall() == [
+            ("6101", "Rent", "EXPENSE"),
+            ("6903", "Freight & Courier", "EXPENSE"),
+            ("6913", "Meal expense", "EXPENSE"),
+        ]
+
+        again = _run_cli("patch", str(COA_RENUMBER_PATCH), "--apply", database_url=url)
+        assert again.returncode == 0 and "rows to move  0  0" in again.stdout, again.stdout + again.stderr
+        cur.execute("RESET search_path")
+        got = _catalogue(conn)
+        diff = {k: (expected[k] - got[k], got[k] - expected[k]) for k in expected if expected[k] != got[k]}
+        assert not diff, diff
+        conn.close()
+    finally:
+        pg.drop_database(name)
