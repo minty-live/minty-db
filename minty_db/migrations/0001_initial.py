@@ -4390,9 +4390,7 @@ class Migration(migrations.Migration):
                     ],
                     options={
                         "db_table": "notice_dismissal",
-                        "constraints": [
-                            models.UniqueConstraint(fields=("user", "notice_key"), name="uq_nd_user_key")
-                        ],
+                        "constraints": [models.UniqueConstraint(fields=("user", "notice_key"), name="uq_nd_user_key")],
                     },
                 ),
             ],

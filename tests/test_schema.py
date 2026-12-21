@@ -3242,7 +3242,7 @@ def test_the_notice_dismissal_patch_matches_a_fresh_build():
         again = _run_cli("patch", str(NOTICE_DISMISSAL_PATCH), "--apply", database_url=url)
         assert again.returncode != 0  # the guard
 
-        cur.execute("DELETE FROM \"user\" WHERE id = %s", (person,))
+        cur.execute('DELETE FROM "user" WHERE id = %s', (person,))
         cur.execute("SELECT count(*) FROM notice_dismissal")
         assert cur.fetchone() == (0,)
         conn.close()
