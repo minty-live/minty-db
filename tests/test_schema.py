@@ -487,8 +487,10 @@ def test_the_xero_optional_patch_matches_a_fresh_build_and_its_down_patch_revers
         # A Minty-only company that goes live is written status 'disconnected' until CONTRACT
         # (the only live value there is); it was never connected, and xero_status says so.
         minty = uuid.uuid4()
-        cur.execute("INSERT INTO entities (id, name, setup_mode, business_type) VALUES (%s, 'Own books', 'minty', 'other')",
-                    (minty,))
+        cur.execute(
+            "INSERT INTO entities (id, name, setup_mode, business_type) VALUES (%s, 'Own books', 'minty', 'other')",
+            (minty,),
+        )
         cur.execute("UPDATE entities SET status = 'disconnected' WHERE id = %s", (minty,))
         cur.execute("SELECT xero_status::text FROM entities WHERE id = %s", (minty,))
         assert cur.fetchone()[0] == "not_connected"
