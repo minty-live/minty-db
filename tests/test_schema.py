@@ -3199,6 +3199,7 @@ NOTICE_DISMISSAL_PATCH = ROOT / "minty_db" / "schema" / "patches" / "2026-12-21_
 NOTICE_DISMISSAL_DOWN = ROOT / "minty_db" / "schema" / "patches" / "2026-12-21_notice_dismissal_down.sql"
 
 
+@postgres_only
 def test_the_notice_dismissal_patch_matches_a_fresh_build():
     """2026-12-21 (the owner): a pop-up a person closed. Down then up lands on a fresh build; one row
     per person and key; a second run stops at its guard; the rows go with the person."""
