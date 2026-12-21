@@ -59,6 +59,7 @@ class BusinessType(models.TextChoices):
     RETAIL = 'retail'
     SERVICE = 'service'
     GENERAL = 'general'
+    OTHER = 'other'
 
 
 class CashType(models.TextChoices):

@@ -2842,7 +2842,7 @@ CREATE TYPE setup_mode     AS ENUM ('minty','xero');
 CREATE TYPE pettycash_role AS ENUM ('petty_cash','bank','cash_sale','discrepancy','director');
 CREATE TYPE record_change_kind AS ENUM
   ('linked','overwritten','merged','unlinked','archived','created_in_xero');
-CREATE TYPE business_type  AS ENUM ('fnb','retail','service','general');
+CREATE TYPE business_type  AS ENUM ('fnb','retail','service','general','other');   -- other = "None of these" (v0.37)
 -- why a Xero matching is open (Phase 3, owner 2026-11-12); NULL on entities = none open.
 -- chart_replaced (the owner, 2026-12-09): the same organisation, but Xero no longer has an account
 -- the company's accounts were on (its chart replaced while disconnected)
@@ -3186,8 +3186,12 @@ ALTER TABLE entities
   -- added or changed while disconnected (new_accounts), a new organisation, or changing the matches;
   -- cleared at Finish
   ADD COLUMN xero_matching xero_matching NULL;
--- every company answers the cash question ("Not sure" = TRUE); business_type NULL = "None of these"
--- (only the shared rows). Both NULL = onboarded before the questions
+-- every company answers the cash question ("Not sure" = TRUE). The business type is required before
+-- the Xero question (the user, 2026-12-21, v0.37): 'other' = "None of these" (only the shared rows);
+-- NULL only while onboarding - a live company always has one. uses_sales_cash NULL = onboarded before
+-- the questions (its type was backfilled to 'other')
+ALTER TABLE entities
+  ADD CONSTRAINT ck_entities_business_type_live CHECK (status = 'onboarding' OR business_type IS NOT NULL);
 
 -- lines point at accounts by id; published_* is what the publish sent, frozen at publish time
 ALTER TABLE bill_line

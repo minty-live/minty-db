@@ -400,6 +400,10 @@ def _catalogue(conn) -> dict[str, set]:
     }
 
 
+BUSINESS_TYPE_OTHER = ROOT / "minty_db" / "schema" / "patches" / "2026-12-21_business_type_other.sql"
+BUSINESS_TYPE_REQUIRED = ROOT / "minty_db" / "schema" / "patches" / "2026-12-21_business_type_required.sql"
+
+
 @postgres_only
 def test_the_xero_optional_patch_matches_a_fresh_build_and_its_down_patch_reverses_it():
     """2026-11-10: the Xero-optional EXPAND is in the baseline (01's last section) and in a patch
@@ -463,6 +467,9 @@ def test_the_xero_optional_patch_matches_a_fresh_build_and_its_down_patch_revers
         assert strict.returncode == 0, strict.stdout + strict.stderr
         many = _run_cli("patch", str(MANY_PATCH), "--apply", database_url=url)  # 2026-12-09
         assert many.returncode == 0, many.stdout + many.stderr
+        for patch in (BUSINESS_TYPE_OTHER, BUSINESS_TYPE_REQUIRED):  # 2026-12-21 (v0.37)
+            typed = _run_cli("patch", str(patch), "--apply", database_url=url)
+            assert typed.returncode == 0, typed.stdout + typed.stderr
         got = _catalogue(conn)
         diff = {k: (expected[k] - got[k], got[k] - expected[k]) for k in expected if expected[k] != got[k]}
         assert not diff, diff  # (only in a fresh build, only after the patch)
@@ -480,7 +487,8 @@ def test_the_xero_optional_patch_matches_a_fresh_build_and_its_down_patch_revers
         # A Minty-only company that goes live is written status 'disconnected' until CONTRACT
         # (the only live value there is); it was never connected, and xero_status says so.
         minty = uuid.uuid4()
-        cur.execute("INSERT INTO entities (id, name, setup_mode) VALUES (%s, 'Own books', 'minty')", (minty,))
+        cur.execute("INSERT INTO entities (id, name, setup_mode, business_type) VALUES (%s, 'Own books', 'minty', 'other')",
+                    (minty,))
         cur.execute("UPDATE entities SET status = 'disconnected' WHERE id = %s", (minty,))
         cur.execute("SELECT xero_status::text FROM entities WHERE id = %s", (minty,))
         assert cur.fetchone()[0] == "not_connected"
@@ -1084,8 +1092,9 @@ def test_the_one_connected_org_patch_matches_a_fresh_build_and_holds_the_rule():
         org = str(uuid.uuid4())
         live, kept, clash = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
         cur.execute(
-            "INSERT INTO entities (id, name, status, xero_org_id) VALUES "
-            "(%s, 'Live', 'connected', %s), (%s, 'Kept', 'disconnected', %s), (%s, 'Clash', 'connected', %s)",
+            "INSERT INTO entities (id, name, status, xero_org_id, business_type) VALUES "
+            "(%s, 'Live', 'connected', %s, 'other'), (%s, 'Kept', 'disconnected', %s, 'other'), "
+            "(%s, 'Clash', 'connected', %s, 'other')",
             (live, org, kept, org, clash, org),
         )
         refused = _run_cli("patch", str(ONE_ORG_PATCH), "--apply", database_url=url)
