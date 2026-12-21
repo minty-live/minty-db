@@ -194,6 +194,7 @@ class SubscriptionPhase(models.TextChoices):
     SCHEDULED_CANCEL = 'scheduled_cancel'
     CANCELLED = 'cancelled'
     EXPIRED = 'expired'
+    SUSPENDED = 'suspended'
 
 
 class SyncDirection(models.TextChoices):

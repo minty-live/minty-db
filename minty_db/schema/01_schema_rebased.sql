@@ -1011,7 +1011,7 @@ CREATE TYPE pettycash_test.expense_attachment_role AS ENUM
 -- identifiers as VARCHAR rather than uuid. An enum over someone else's value set
 -- fails closed the day they add a value.
 CREATE TYPE pettycash_test.subscription_phase AS ENUM
-  ('trial','active','past_due','scheduled_cancel','cancelled','expired');
+  ('trial','active','past_due','scheduled_cancel','cancelled','expired','suspended');
 CREATE TYPE pettycash_test.extension_state    AS ENUM
   ('pending','invoiced','deleted','credited','refunded');
 CREATE TYPE pettycash_test.transfer_status    AS ENUM
