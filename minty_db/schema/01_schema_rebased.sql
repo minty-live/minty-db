@@ -3701,4 +3701,19 @@ CREATE INDEX idx_sa_owed ON subscription_arrears (entity_id, function_code) WHER
 CREATE TRIGGER trg_subscription_arrears_updated BEFORE UPDATE ON subscription_arrears
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
+-- notice_dismissal (the owner, 2026-12-21; v0.34): a pop-up a person closed, so it stays closed for
+-- them on every device. One row per person and notice key; the key names the notice and the moment
+-- it is for, e.g. trial_ending:{entity_id}:{trial end YYYY-MM-DD}:{d7|d3|d1} - the trial-ending
+-- reminder's checkpoint, so the next checkpoint (or a later trial) asks again. Reusable for any
+-- later pop-up by a new key prefix. Goes with the person.
+CREATE TABLE notice_dismissal (
+  id           UUID          NOT NULL DEFAULT gen_random_uuid(),
+  user_id      UUID          NOT NULL,
+  notice_key   VARCHAR(200)  NOT NULL,
+  dismissed_at TIMESTAMPTZ   NOT NULL DEFAULT now(),
+  CONSTRAINT notice_dismissal_pkey PRIMARY KEY (id),
+  CONSTRAINT fk_nd_user FOREIGN KEY (user_id) REFERENCES "user" (id) ON DELETE CASCADE,
+  CONSTRAINT uq_nd_user_key UNIQUE (user_id, notice_key)
+);
+
 RESET search_path;

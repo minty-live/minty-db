@@ -758,6 +758,19 @@ class MintyMergeRecord(models.Model):
         db_table = 'minty_merge_record'
 
 
+class NoticeDismissal(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4)
+    user = models.ForeignKey('User', models.CASCADE, db_constraint=False, related_name='+')
+    notice_key = models.CharField(max_length=200)
+    dismissed_at = models.DateTimeField(db_default=Now())
+
+    class Meta:
+        db_table = 'notice_dismissal'
+        constraints = [
+            models.UniqueConstraint(fields=['user', 'notice_key'], name='uq_nd_user_key'),
+        ]
+
+
 class PayerBillingGroup(UpdatedAtMixin):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4)
     payer_user = models.ForeignKey('User', models.DO_NOTHING, db_constraint=False, related_name='billing_groups')

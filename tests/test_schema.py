@@ -3193,3 +3193,58 @@ def test_the_transfer_invitation_patch_matches_a_fresh_build():
         conn.close()
     finally:
         pg.drop_database(name)
+
+
+NOTICE_DISMISSAL_PATCH = ROOT / "minty_db" / "schema" / "patches" / "2026-12-21_notice_dismissal.sql"
+NOTICE_DISMISSAL_DOWN = ROOT / "minty_db" / "schema" / "patches" / "2026-12-21_notice_dismissal_down.sql"
+
+
+def test_the_notice_dismissal_patch_matches_a_fresh_build():
+    """2026-12-21 (the owner): a pop-up a person closed. Down then up lands on a fresh build; one row
+    per person and key; a second run stops at its guard; the rows go with the person."""
+    import uuid
+
+    import psycopg
+
+    from minty_db.testing import pg
+
+    base = os.environ.get("MINTY_TEST_PG_DBNAME", "minty_test")
+    name = f"{base}_notice_dismissal"
+    try:
+        built = pg.build(name)
+        conn = pg.connect(built.uri)
+        conn.autocommit = True
+        cur = conn.cursor()
+        cur.execute("SET search_path = pettycashv3")
+        url = built.uri + "?schema=pettycashv3"
+        assert _run_cli("migrate", "--baseline", database_url=url).returncode == 0
+        expected = _catalogue(conn)
+
+        down = _run_cli("patch", str(NOTICE_DISMISSAL_DOWN), "--apply", database_url=url)
+        assert down.returncode == 0, down.stdout + down.stderr
+        done = _run_cli("patch", str(NOTICE_DISMISSAL_PATCH), "--apply", database_url=url)
+        assert done.returncode == 0 and "APPLIED" in done.stdout, done.stdout + done.stderr
+        got = _catalogue(conn)
+        diff = {k: (expected[k] - got[k], got[k] - expected[k]) for k in expected if expected[k] != got[k]}
+        assert not diff, diff
+
+        person = uuid.uuid4()
+        cur.execute(
+            "INSERT INTO \"user\" (id, username, email, password) VALUES (%s, 'closer', 'closer@x.test', '!')",
+            (person,),
+        )
+        row = "INSERT INTO notice_dismissal (user_id, notice_key) VALUES (%s, %s)"
+        cur.execute(row, (person, "trial_ending:e:2027-01-04:d7"))
+        cur.execute(row, (person, "trial_ending:e:2027-01-04:d3"))
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            cur.execute(row, (person, "trial_ending:e:2027-01-04:d7"))
+
+        again = _run_cli("patch", str(NOTICE_DISMISSAL_PATCH), "--apply", database_url=url)
+        assert again.returncode != 0  # the guard
+
+        cur.execute("DELETE FROM \"user\" WHERE id = %s", (person,))
+        cur.execute("SELECT count(*) FROM notice_dismissal")
+        assert cur.fetchone() == (0,)
+        conn.close()
+    finally:
+        pg.drop_database(name)
