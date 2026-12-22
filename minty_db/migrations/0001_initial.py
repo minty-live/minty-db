@@ -4426,7 +4426,10 @@ class Migration(migrations.Migration):
                         ("received_at", models.DateTimeField(db_default=django.db.models.functions.datetime.Now())),
                         ("app", models.CharField(max_length=16)),
                         ("service", models.CharField(blank=True, max_length=24, null=True)),
-                        ("module_code", minty_db.fields.PgEnumField("module_code", blank=True, max_length=15, null=True)),
+                        (
+                            "module_code",
+                            minty_db.fields.PgEnumField("module_code", blank=True, max_length=15, null=True),
+                        ),
                         ("session_id", models.UUIDField(blank=True, null=True)),
                         ("anonymous_id", models.UUIDField(blank=True, null=True)),
                         ("request_id", models.UUIDField(blank=True, null=True)),
@@ -4445,9 +4448,15 @@ class Migration(migrations.Migration):
                         ("job_name", models.CharField(blank=True, max_length=48, null=True)),
                         ("device", models.CharField(blank=True, max_length=8, null=True)),
                         ("app_version", models.CharField(blank=True, max_length=32, null=True)),
-                        ("entity_role", minty_db.fields.PgEnumField("entity_role", blank=True, max_length=12, null=True)),
+                        (
+                            "entity_role",
+                            minty_db.fields.PgEnumField("entity_role", blank=True, max_length=12, null=True),
+                        ),
                         ("xero_connected", models.BooleanField(blank=True, null=True)),
-                        ("plan_phase", minty_db.fields.PgEnumField("subscription_phase", blank=True, max_length=16, null=True)),
+                        (
+                            "plan_phase",
+                            minty_db.fields.PgEnumField("subscription_phase", blank=True, max_length=16, null=True),
+                        ),
                         ("props", models.JSONField(blank=True, null=True)),
                         ("is_internal", models.BooleanField(db_default=False)),
                         (
