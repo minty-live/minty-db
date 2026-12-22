@@ -1209,6 +1209,44 @@ class Tracker(models.Model):
         db_table = 'tracker'
 
 
+class UiEvent(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4)
+    client_event_id = models.UUIDField(unique=True)
+    occurred_at = models.DateTimeField()
+    received_at = models.DateTimeField(db_default=Now())
+    app = models.CharField(max_length=16)
+    service = models.CharField(max_length=24, null=True, blank=True)
+    module_code = PgEnumField('module_code', max_length=15, null=True, blank=True)
+    user = models.ForeignKey('User', models.SET_NULL, db_constraint=False, related_name='+', null=True, blank=True)
+    entity = models.ForeignKey('Entity', models.CASCADE, db_constraint=False, related_name='+', null=True, blank=True)
+    session_id = models.UUIDField(null=True, blank=True)
+    anonymous_id = models.UUIDField(null=True, blank=True)
+    request_id = models.UUIDField(null=True, blank=True)
+    event_type = models.CharField(max_length=16)
+    screen = models.CharField(max_length=120, null=True, blank=True)
+    from_screen = models.CharField(max_length=120, null=True, blank=True)
+    duration_ms = models.IntegerField(null=True, blank=True)
+    error_code = models.CharField(max_length=64, null=True, blank=True)
+    error_class = models.CharField(max_length=80, null=True, blank=True)
+    error_location = models.CharField(max_length=160, null=True, blank=True)
+    stack_hash = models.CharField(max_length=16, null=True, blank=True)
+    error_message = models.CharField(max_length=300, null=True, blank=True)
+    endpoint = models.CharField(max_length=120, null=True, blank=True)
+    http_method = models.CharField(max_length=8, null=True, blank=True)
+    http_status = models.SmallIntegerField(null=True, blank=True)
+    job_name = models.CharField(max_length=48, null=True, blank=True)
+    device = models.CharField(max_length=8, null=True, blank=True)
+    app_version = models.CharField(max_length=32, null=True, blank=True)
+    entity_role = PgEnumField('entity_role', max_length=12, null=True, blank=True)
+    xero_connected = models.BooleanField(null=True, blank=True)
+    plan_phase = PgEnumField('subscription_phase', max_length=16, null=True, blank=True)
+    props = models.JSONField(null=True, blank=True)
+    is_internal = models.BooleanField(db_default=False)
+
+    class Meta:
+        db_table = 'ui_event'
+
+
 class User(UpdatedAtMixin):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4)
     username = models.CharField(max_length=150, unique=True)

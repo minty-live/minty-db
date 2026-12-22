@@ -3725,4 +3725,77 @@ CREATE TABLE notice_dismissal (
   CONSTRAINT uq_nd_user_key UNIQUE (user_id, notice_key)
 );
 
+-- ui_event (2026-12-22; v0.39): where customers go and every error, readable from the database
+-- alone. Page events from the front ends (page_view: load time and the page before; page_leave:
+-- visible time on the page) and the errors a customer saw (error_shown) or the browser hit
+-- (js_error), written by minty-accounts-api's POST /api/v1/ui-events; api_error (every 5xx and
+-- every 4xx but 401/404) and job_error (Xero, emails, Stripe webhooks, scheduled jobs), written by
+-- each service itself (minty_shared.django.ui_events / minty_shared.ui_events). request_id joins
+-- an on-screen error to the API error behind it. Read by minty-admin only: tell the owner before
+-- changing a column. The server fills user_id, entity_id, received_at, is_internal, entity_role,
+-- xero_connected and plan_phase. error_message is scrubbed (first line; numbers, emails, UUIDs,
+-- URLs and quoted values replaced). Never stored: IP, user agent, real URLs (screen and endpoint
+-- are route templates), request or response bodies, anything typed. Kept 90 days (page events) /
+-- 180 days (errors) by received_at; accounts-api prunes daily.
+CREATE TABLE ui_event (
+  id              UUID               NOT NULL DEFAULT gen_random_uuid(),
+  client_event_id UUID               NOT NULL,
+  occurred_at     TIMESTAMPTZ        NOT NULL,
+  received_at     TIMESTAMPTZ        NOT NULL DEFAULT now(),
+  app             VARCHAR(16)        NOT NULL,
+  service         VARCHAR(24)        NULL,
+  module_code     module_code        NULL,
+  user_id         UUID               NULL,
+  entity_id       UUID               NULL,
+  session_id      UUID               NULL,
+  anonymous_id    UUID               NULL,
+  request_id      UUID               NULL,
+  event_type      VARCHAR(16)        NOT NULL,
+  screen          VARCHAR(120)       NULL,
+  from_screen     VARCHAR(120)       NULL,
+  duration_ms     INTEGER            NULL,
+  error_code      VARCHAR(64)        NULL,
+  error_class     VARCHAR(80)        NULL,
+  error_location  VARCHAR(160)       NULL,
+  stack_hash      VARCHAR(16)        NULL,
+  error_message   VARCHAR(300)       NULL,
+  endpoint        VARCHAR(120)       NULL,
+  http_method     VARCHAR(8)         NULL,
+  http_status     SMALLINT           NULL,
+  job_name        VARCHAR(48)        NULL,
+  device          VARCHAR(8)         NULL,
+  app_version     VARCHAR(32)        NULL,
+  entity_role     entity_role        NULL,
+  xero_connected  BOOLEAN            NULL,
+  plan_phase      subscription_phase NULL,
+  props           JSONB              NULL,
+  is_internal     BOOLEAN            NOT NULL DEFAULT false,
+  CONSTRAINT ui_event_pkey PRIMARY KEY (id),
+  CONSTRAINT uq_uie_client_event UNIQUE (client_event_id),
+  CONSTRAINT fk_uie_user   FOREIGN KEY (user_id)   REFERENCES "user" (id)   ON DELETE SET NULL,
+  CONSTRAINT fk_uie_entity FOREIGN KEY (entity_id) REFERENCES entities (id) ON DELETE CASCADE,
+  CONSTRAINT ck_uie_app      CHECK (app IN ('petty_cash','payment_request','minty_web','onboarding','www','api')),
+  CONSTRAINT ck_uie_type     CHECK (event_type IN ('page_view','page_leave','error_shown','js_error','api_error','job_error')),
+  CONSTRAINT ck_uie_device   CHECK (device IS NULL OR device IN ('desktop','tablet','mobile')),
+  CONSTRAINT ck_uie_duration CHECK (duration_ms IS NULL OR duration_ms BETWEEN 0 AND 3600000),
+  CONSTRAINT ck_uie_props    CHECK (props IS NULL OR (jsonb_typeof(props) = 'object' AND pg_column_size(props) <= 1024)),
+  CONSTRAINT ck_uie_shape CHECK (
+       (event_type = 'page_view'   AND screen IS NOT NULL AND session_id IS NOT NULL AND duration_ms IS NOT NULL)
+    OR (event_type = 'page_leave'  AND screen IS NOT NULL AND session_id IS NOT NULL AND duration_ms IS NOT NULL)
+    OR (event_type = 'error_shown' AND screen IS NOT NULL AND session_id IS NOT NULL AND error_code IS NOT NULL)
+    OR (event_type = 'js_error'    AND screen IS NOT NULL AND session_id IS NOT NULL AND error_class IS NOT NULL AND stack_hash IS NOT NULL)
+    OR (event_type = 'api_error'   AND app = 'api' AND service IS NOT NULL AND endpoint IS NOT NULL AND http_status IS NOT NULL)
+    OR (event_type = 'job_error'   AND app = 'api' AND service IS NOT NULL AND job_name IS NOT NULL AND error_class IS NOT NULL)
+  )
+);
+CREATE INDEX idx_uie_type_time    ON ui_event (event_type, occurred_at DESC);
+CREATE INDEX idx_uie_screen_time  ON ui_event (screen, occurred_at DESC) WHERE screen IS NOT NULL;
+CREATE INDEX idx_uie_error_time   ON ui_event (stack_hash, occurred_at DESC) WHERE stack_hash IS NOT NULL;
+CREATE INDEX idx_uie_code_time    ON ui_event (error_code, occurred_at DESC) WHERE error_code IS NOT NULL;
+CREATE INDEX idx_uie_request      ON ui_event (request_id) WHERE request_id IS NOT NULL;
+CREATE INDEX idx_uie_session      ON ui_event (session_id, occurred_at) WHERE session_id IS NOT NULL;
+CREATE INDEX idx_uie_anon         ON ui_event (anonymous_id, occurred_at) WHERE anonymous_id IS NOT NULL;
+CREATE INDEX idx_uie_entity_time  ON ui_event (entity_id, occurred_at DESC) WHERE entity_id IS NOT NULL;
+CREATE INDEX idx_uie_received     ON ui_event (received_at);
+
 RESET search_path;
