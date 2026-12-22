@@ -3610,3 +3610,35 @@ def test_migrate_brings_a_database_at_0001_up_to_a_fresh_build_and_skips_what_it
     finally:
         pg.drop_database(fresh)
         pg.drop_database(old)
+
+
+@postgres_only
+def test_a_database_that_ran_the_eight_first_migrations_counts_the_squashed_0002_as_applied():
+    """Local `postgres` and prestaging ran 0002-0009 as first written before they were squashed
+    into one 0002 (the user, 2026-12-22): its ``replaces`` makes Django count it as applied there
+    (``status`` shows ``[-]``), and ``migrate`` runs nothing, only records it under its new name."""
+    import importlib
+
+    from minty_db.testing import pg
+
+    squashed = importlib.import_module("minty_db.migrations.0002_release_2026_12_23").Migration
+    base = os.environ.get("MINTY_TEST_PG_DBNAME", "minty_test")
+    name = f"{base}_mig_squash"
+    try:
+        built = pg.build(name)
+        url = built.uri + "?schema=pettycashv3"
+        assert _run_cli("migrate", "--baseline", database_url=url).returncode == 0
+        conn = pg.connect(built.uri)
+        conn.autocommit = True
+        cur = conn.cursor()
+        for app, old in squashed.replaces:
+            cur.execute(
+                "INSERT INTO pettycashv3.django_migrations (app, name, applied) VALUES (%s, %s, now())", (app, old)
+            )
+        conn.close()
+        assert "[-] 0002_release_2026_12_23" in _run_cli("status", database_url=url).stdout
+        again = _run_cli("migrate", database_url=url)
+        assert again.returncode == 0 and "No migrations to apply" in again.stdout, again.stdout + again.stderr
+        assert "[X] 0002_release_2026_12_23" in _run_cli("status", database_url=url).stdout
+    finally:
+        pg.drop_database(name)
