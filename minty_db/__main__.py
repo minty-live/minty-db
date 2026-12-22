@@ -9,11 +9,12 @@ The database is ``DATABASE_URL`` (its ``?schema=``, else ``MINTY_DB_SCHEMA``, el
 Django's own record, ``django_migrations``, lives in that schema. Every Supabase run needs the
 owner's yes first.
 
-``0001`` stays the only migration until the owner says otherwise (2026-11-03). Until then a
-schema change is the schema file (a fresh build runs it) plus a patch in
-``minty_db/schema/patches/`` that brings a database already at ``0001`` up to it. A patch names
-no schema - ``search_path`` is the URL's - and runs in one transaction, rolled back unless
-``--apply``; its SELECTs are printed as the report.
+A schema change is the schema file (a fresh build runs it) plus a patch in
+``minty_db/schema/patches/`` that brings a database already at ``0001`` up to it, plus (from
+2026-12-21, the user's "migration and sql") a numbered migration that runs that patch
+(``RunPatch``), so ``status`` lists what a database is missing. A patch names no schema -
+``search_path`` is the URL's - and, run alone with ``patch``, runs in one transaction, rolled back
+unless ``--apply``; its SELECTs are printed as the report (the dry run before ``migrate``).
 """
 
 from __future__ import annotations

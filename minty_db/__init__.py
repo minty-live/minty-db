@@ -9,6 +9,8 @@ __version__ = "0.39.0"
 
 SCHEMA_SQL = Path(__file__).parent / "schema" / "01_schema_rebased.sql"
 CATALOGUE_SQL = Path(__file__).parent / "schema" / "seed_catalogue.sql"
+#: The hand-run patches; from 2026-12-21 on each also has a migration (RunPatch).
+PATCHES_DIR = Path(__file__).parent / "schema" / "patches"
 
 #: The schema name 01_schema_rebased.sql creates; every build renames it to the target.
 BUILT_SCHEMA = "pettycash_test"

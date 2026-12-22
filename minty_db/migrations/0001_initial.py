@@ -5,6 +5,9 @@ the STATE half is every model, so Django's picture matches what the file built. 
 database is baselined (`python -m minty_db migrate --baseline` records this without running it).
 From 0002 on, migrations are ordinary Django operations.
 
+2026-12-22 (the user): 0002 on each run one patch from minty_db/schema/patches/ (RunPatch), so the
+"0001 stays the only migration" notes below are history. This STATE half still carries every model.
+
 v0.2 and v0.3 (2026-10-30) regenerated the STATE half only: the unique rules, reverse names,
 ordering and Django-only relations the models gained change nothing in a database that has 0001.
 

@@ -34,13 +34,14 @@ Ids are Python `uuid.UUID` objects (owner, 2026-10-28). A `<name>_id` column wit
 
 The owner approves every schema change first.
 
-`0001` stays the only migration until the owner says otherwise (2026-11-03). Until then:
+Every change is both a migration and a `.sql` patch (the user, 2026-12-22; it replaces the owner's 2026-11-03 "`0001` only"):
 
-1. Edit `minty_db/schema/01_schema_rebased.sql` (and keep Minty's `docs/schema/01_schema_rebased.sql` byte-identical).
+1. Edit `minty_db/schema/01_schema_rebased.sql` (Minty's copy is frozen with the archived repo).
 2. Run `python scripts/generate_models.py`, which builds a throwaway database and rewrites `models.py` and `enums.py`.
-3. Fold the change into `0001`'s STATE half by hand (its DATABASE half already runs the file), until `makemigrations --check` has nothing to write. No `0002`.
-4. Write a patch in `minty_db/schema/patches/` that brings a database already at `0001` to the new file: no schema names (the runner sets `search_path`), idempotent, SELECTs for the report.
-5. Tag a new version. On each database run `python -m minty_db patch <file>` (a dry run), then again with `--apply` (ask first for Supabase). Then bump the pin in each service that needs the change.
+3. Fold the change into `0001`'s STATE half by hand (its DATABASE half already runs the file), until `makemigrations --check` has nothing to write.
+4. Write a patch in `minty_db/schema/patches/` that brings a database already at `0001` to the new file: no schema names (the runner sets `search_path`), a guard that refuses a second run (or re-runnable), SELECTs for the report, and its `_down.sql` when it can go back.
+5. Add the next numbered migration in `minty_db/migrations/` that runs it: `RunPatch("<file>", skip_if="<query true when the schema already has it>")` (no `skip_if` for a re-runnable patch). `test_every_patch_since_the_migrations_began_has_a_migration` fails until you do.
+6. Tag a new version. On each database: `python -m minty_db status` (what it is missing), `python -m minty_db patch <file>` (the dry run and its report), then `python -m minty_db migrate` (ask first for Supabase). Then bump the pin in each service that needs the change.
 
 Keep changes additive first: add now, remove in a later tag, so a service on the older pin keeps working.
 

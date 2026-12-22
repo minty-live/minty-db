@@ -3434,3 +3434,179 @@ def test_the_coa_renumber_patch_moves_template_rows_by_name_and_refuses_a_clash(
         conn.close()
     finally:
         pg.drop_database(name)
+
+
+CHART_PATCH = ROOT / "minty_db" / "schema" / "patches" / "2026-12-23_account_template_14dec.sql"
+
+
+@postgres_only
+def test_the_chart_patch_replaces_the_starter_chart_with_the_14_dec_chart():
+    """2026-12-22 (the user): the starter chart (account_template) is the accounting team's final
+    chart - the Aggregate sheet drafted 14 Dec 2026 - and comes from minty-db, not the retired
+    Minty repo's load_catalogue.py. A DATA patch: every old row goes, the 242 rows of the new chart
+    come in (no descriptions; 6905 Packaging expense for F&B and retail; 6998 and 6999 the
+    catch-alls), a dry run changes nothing, a second run gives the same rows, and the schema is
+    untouched."""
+    from minty_db.testing import pg
+
+    base = os.environ.get("MINTY_TEST_PG_DBNAME", "minty_test")
+    name = f"{base}_chart_14dec"
+    try:
+        built = pg.build(name)
+        conn = pg.connect(built.uri)
+        conn.autocommit = True
+        url = built.uri + "?schema=pettycashv3"
+        assert _run_cli("migrate", "--baseline", database_url=url).returncode == 0
+        expected = _catalogue(conn)
+        cur = conn.cursor()
+        cur.execute("SET search_path TO pettycashv3")
+        cur.execute("DELETE FROM account_template")
+        cur.execute(
+            "INSERT INTO account_template (country_code, business_type, uses_sales_cash, code, name, type, "
+            "description) VALUES (NULL, 'fnb', false, '6000', 'Cleaning Expense', 'expense', 'old words')"
+        )
+
+        def chart():
+            cur.execute(
+                "SELECT count(*), count(description), count(*) FILTER (WHERE code = '6000'), min(code), max(code), "
+                "md5(string_agg(concat_ws('|', country_code, business_type, uses_sales_cash, code, name, type, "
+                "ticked_by_default, pettycash_default, payment_request_default, pettycash_role, is_system, "
+                "sort_order), '~' ORDER BY business_type, uses_sales_cash, sort_order, code, name)) "
+                "FROM account_template"
+            )
+            return cur.fetchone()
+
+        before = chart()
+        dry = _run_cli("patch", str(CHART_PATCH), database_url=url)
+        assert dry.returncode == 0 and "DRY RUN" in dry.stdout, dry.stdout + dry.stderr
+        assert chart() == before
+
+        done = _run_cli("patch", str(CHART_PATCH), "--apply", database_url=url)
+        assert done.returncode == 0 and "APPLIED" in done.stdout, done.stdout + done.stderr
+        first = chart()
+        assert first[:5] == (242, 0, 0, "1011", "6999")
+        cur.execute(
+            "SELECT business_type::text, type::text FROM account_template "
+            "WHERE code = '6905' AND name = 'Packaging expense' GROUP BY 1, 2 ORDER BY 1"
+        )
+        assert cur.fetchall() == [("fnb", "expense"), ("retail", "expense")]
+        cur.execute("SELECT DISTINCT code, name FROM account_template WHERE code IN ('6998', '6999') ORDER BY 1")
+        assert cur.fetchall() == [("6998", "Cash over/shortage"), ("6999", "Other Expense")]
+
+        again = _run_cli("patch", str(CHART_PATCH), "--apply", database_url=url)
+        assert again.returncode == 0 and "APPLIED" in again.stdout, again.stdout + again.stderr
+        assert chart() == first
+        cur.execute("RESET search_path")
+        got = _catalogue(conn)
+        diff = {k: (expected[k] - got[k], got[k] - expected[k]) for k in expected if expected[k] != got[k]}
+        assert not diff, diff
+        conn.close()
+    finally:
+        pg.drop_database(name)
+
+
+#: The first patch day that has a migration (the user, 2026-12-22: "migration and sql"). Every
+#: patch from this day on is run by a numbered migration as well as kept as its .sql file.
+MIGRATIONS_FROM = "2026-12-21"
+PATCHES = ROOT / "minty_db" / "schema" / "patches"
+
+
+def _patch_migrations() -> dict[str, str]:
+    """Each migration's patch file (by name) -> the migration that runs it."""
+    import importlib
+
+    from minty_db.operations import RunPatch
+
+    found: dict[str, str] = {}
+    for path in sorted((ROOT / "minty_db" / "migrations").glob("0*.py")):
+        module = importlib.import_module(f"minty_db.migrations.{path.stem}")
+        for op in module.Migration.operations:
+            if isinstance(op, RunPatch):
+                assert op.patch not in found, f"{op.patch} is run by {found[op.patch]} and {path.stem}"
+                found[op.patch] = path.stem
+    return found
+
+
+def test_every_patch_since_the_migrations_began_has_a_migration():
+    """A patch can no longer be forgotten on one database: from MIGRATIONS_FROM on, each up patch
+    is run by exactly one migration (``status`` lists it until it is), and every file a migration
+    names exists, with its way back when the patch has one."""
+    found = _patch_migrations()
+    wanted = sorted(p.name for p in PATCHES.glob("*.sql") if p.name >= MIGRATIONS_FROM and not p.stem.endswith("_down"))
+    missing = [name for name in wanted if name not in found]
+    assert not missing, f"no migration runs {missing}"
+    for name in found:
+        assert (PATCHES / name).is_file(), name
+        assert name >= MIGRATIONS_FROM, f"{name} is older than the migrations"
+
+
+@postgres_only
+def test_migrate_brings_a_database_at_0001_up_to_a_fresh_build_and_skips_what_it_has():
+    """Production on 22 Dec 2026: at 0001 without the 21-23 Dec patches. ``status`` lists each
+    pending migration, ``migrate`` runs them in order and lands exactly on a fresh build (the 14 Dec
+    chart included), and a second ``migrate`` has nothing to do. A database that already has a
+    patch (local, prestaging, a fresh build) records its migration without running it again."""
+    from minty_db.testing import pg
+
+    base = os.environ.get("MINTY_TEST_PG_DBNAME", "minty_test")
+    fresh, old = f"{base}_mig_fresh", f"{base}_mig_old"
+    chart_sql = (
+        "SELECT count(*), md5(string_agg(concat_ws('|', business_type, uses_sales_cash, code, name, type), '~' "
+        "ORDER BY business_type, uses_sales_cash, sort_order, code, name)) FROM account_template"
+    )
+    try:
+        built = pg.build(fresh)
+        url = built.uri + "?schema=pettycashv3"
+        assert _run_cli("migrate", "--baseline", database_url=url).returncode == 0
+        skipped = _run_cli("migrate", database_url=url)
+        assert skipped.returncode == 0, skipped.stdout + skipped.stderr
+        assert "already in this schema" in skipped.stdout
+        conn = pg.connect(built.uri)
+        expected = _catalogue(conn)
+        cur = conn.cursor()
+        cur.execute("SET search_path TO pettycashv3")
+        cur.execute(chart_sql)
+        expected_chart = cur.fetchone()
+        assert expected_chart[0] == 242
+        conn.close()
+
+        built = pg.build(old)
+        url = built.uri + "?schema=pettycashv3"
+        conn = pg.connect(built.uri)
+        conn.autocommit = True
+        cur = conn.cursor()
+        cur.execute("SET search_path TO pettycashv3")
+        for down in (
+            "2026-12-22_ui_event",
+            "2026-12-21_business_type_required",
+            "2026-12-21_notice_dismissal",
+            "2026-12-21_cash_addition_bank",
+        ):
+            cur.execute((PATCHES / f"{down}_down.sql").read_text(encoding="utf-8"))
+        cur.execute("DELETE FROM account_template")
+        cur.execute(
+            "INSERT INTO account_template (country_code, business_type, uses_sales_cash, code, name, type) "
+            "VALUES (NULL, 'fnb', false, '6000', 'Cleaning Expense', 'expense')"
+        )
+        assert _run_cli("migrate", "--baseline", database_url=url).returncode == 0
+        status = _run_cli("status", database_url=url).stdout
+        pending = sorted(set(_patch_migrations().values()))
+        assert pending and all(f"[ ] {m}" in status for m in pending), status
+
+        done = _run_cli("migrate", database_url=url)
+        assert done.returncode == 0, done.stdout + done.stderr
+        status = _run_cli("status", database_url=url).stdout
+        assert "[ ]" not in status and all(f"[X] {m}" in status for m in pending), status
+        cur.execute(chart_sql)
+        assert cur.fetchone() == expected_chart
+        cur.execute("RESET search_path")
+        got = _catalogue(conn)
+        diff = {k: (expected[k] - got[k], got[k] - expected[k]) for k in expected if expected[k] != got[k]}
+        assert not diff, diff
+
+        again = _run_cli("migrate", database_url=url)
+        assert again.returncode == 0 and "No migrations to apply" in again.stdout, again.stdout + again.stderr
+        conn.close()
+    finally:
+        pg.drop_database(fresh)
+        pg.drop_database(old)
