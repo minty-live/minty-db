@@ -3331,7 +3331,7 @@ CREATE UNIQUE INDEX uq_ai_grant_one_default ON ai_grant (entity_id) WHERE source
 -- (counts as a read); failed = no valid reply (never counts as a read). Tokens are every attempt's,
 -- failed ones included (they are billed), and are charged to grant_id. model_answered is the model
 -- that replied; attempts the chain tried ('gemini-3.5-flash-lite:timeout>gemini-3.8-flash:ok').
--- Never anything read off the document.
+-- Nothing read off the document: what the AI answered is in ai_read_answer (2026-12-23).
 CREATE TABLE ai_read (
   id              UUID          NOT NULL DEFAULT gen_random_uuid(),
   entity_id       UUID          NOT NULL,
@@ -3797,5 +3797,48 @@ CREATE INDEX idx_uie_session      ON ui_event (session_id, occurred_at) WHERE se
 CREATE INDEX idx_uie_anon         ON ui_event (anonymous_id, occurred_at) WHERE anonymous_id IS NOT NULL;
 CREATE INDEX idx_uie_entity_time  ON ui_event (entity_id, occurred_at DESC) WHERE entity_id IS NOT NULL;
 CREATE INDEX idx_uie_received     ON ui_event (received_at);
+
+-- ai_read_answer (2026-12-23; v0.40, the user): what the AI answered on a read and what the person
+-- finally saved, to compare the two. One row per ai_read that returned suggestions (written by
+-- the readers, minty_shared.django.ai_allowance.record_answer): answer = the suggestions exactly as
+-- sent to the browser (supplier, account, amount, currency and exchange, dates, description,
+-- document type and count - values read off the document, on purpose: the user reversed the
+-- 'never anything read off the document' rule for this table). When the person saves with the
+-- read's id, report_expense_id (petty_cash) or bill_id (payment_request) links the record, and the
+-- first submission (a Petty Cash line saved; a bill submitted, not a draft) stamps submitted (the
+-- saved values, same keys as answer) and submitted_at; later edits leave them. One reading per
+-- record. Never in a log line. Goes with the company.
+CREATE TABLE ai_read_answer (
+  id                UUID         NOT NULL DEFAULT gen_random_uuid(),
+  ai_read_id        UUID         NOT NULL,
+  entity_id         UUID         NOT NULL,
+  user_id           UUID         NULL,
+  module            VARCHAR(20)  NOT NULL,
+  answer            JSONB        NOT NULL,
+  report_expense_id UUID         NULL,
+  bill_id           UUID         NULL,
+  submitted         JSONB        NULL,
+  submitted_at      TIMESTAMPTZ  NULL,
+  created_at        TIMESTAMPTZ  NOT NULL DEFAULT now(),
+  CONSTRAINT ai_read_answer_pkey PRIMARY KEY (id),
+  CONSTRAINT uq_aira_read UNIQUE (ai_read_id),
+  CONSTRAINT fk_aira_read    FOREIGN KEY (ai_read_id)        REFERENCES ai_read (id)        ON DELETE CASCADE,
+  CONSTRAINT fk_aira_entity  FOREIGN KEY (entity_id)         REFERENCES entities (id)       ON DELETE CASCADE,
+  CONSTRAINT fk_aira_user    FOREIGN KEY (user_id)           REFERENCES "user" (id)         ON DELETE SET NULL,
+  CONSTRAINT fk_aira_expense FOREIGN KEY (report_expense_id) REFERENCES report_expense (id) ON DELETE SET NULL,
+  CONSTRAINT fk_aira_bill    FOREIGN KEY (bill_id)           REFERENCES bill (id)           ON DELETE SET NULL,
+  CONSTRAINT ck_aira_module  CHECK (module IN ('petty_cash', 'payment_request')),
+  CONSTRAINT ck_aira_answer  CHECK (jsonb_typeof(answer) = 'object'),
+  CONSTRAINT ck_aira_record  CHECK (
+       (report_expense_id IS NULL OR (module = 'petty_cash' AND bill_id IS NULL))
+   AND (bill_id IS NULL OR module = 'payment_request')
+  ),
+  CONSTRAINT ck_aira_submitted CHECK (
+    (submitted IS NULL) = (submitted_at IS NULL) AND (submitted IS NULL OR jsonb_typeof(submitted) = 'object')
+  )
+);
+CREATE INDEX idx_aira_entity_created ON ai_read_answer (entity_id, created_at);
+CREATE UNIQUE INDEX uq_aira_expense ON ai_read_answer (report_expense_id) WHERE report_expense_id IS NOT NULL;
+CREATE UNIQUE INDEX uq_aira_bill    ON ai_read_answer (bill_id) WHERE bill_id IS NOT NULL;
 
 RESET search_path;

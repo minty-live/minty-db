@@ -181,6 +181,27 @@ class AiRead(models.Model):
         db_table = 'ai_read'
 
 
+class AiReadAnswer(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4)
+    ai_read = models.OneToOneField('AiRead', models.CASCADE, db_constraint=False, related_name='+')
+    entity = models.ForeignKey('Entity', models.CASCADE, db_constraint=False, related_name='+')
+    user = models.ForeignKey('User', models.SET_NULL, db_constraint=False, related_name='+', null=True, blank=True)
+    module = models.CharField(max_length=20)
+    answer = models.JSONField()
+    report_expense = models.ForeignKey('ReportExpense', models.SET_NULL, db_constraint=False, related_name='+', null=True, blank=True)
+    bill = models.ForeignKey('Bill', models.SET_NULL, db_constraint=False, related_name='+', null=True, blank=True)
+    submitted = models.JSONField(null=True, blank=True)
+    submitted_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(db_default=Now())
+
+    class Meta:
+        db_table = 'ai_read_answer'
+        constraints = [
+            models.UniqueConstraint(fields=['bill'], condition=models.Q(bill__isnull=False), name='uq_aira_bill'),
+            models.UniqueConstraint(fields=['report_expense'], condition=models.Q(report_expense__isnull=False), name='uq_aira_expense'),
+        ]
+
+
 class Attachment(UpdatedAtMixin):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4)
     original_name = models.CharField(max_length=255)

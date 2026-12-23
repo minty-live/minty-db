@@ -1261,6 +1261,9 @@ def test_the_ai_patch_matches_a_fresh_build_seeds_the_policy_and_its_down_patch_
         assert _run_cli("migrate", "--baseline", database_url=url).returncode == 0
         expected = _catalogue(conn)
 
+        # ai_read_answer (2026-12-23) hangs off ai_read: off first, back last
+        answers_down = _run_cli("patch", str(AI_READ_ANSWER_DOWN), "--apply", database_url=url)
+        assert answers_down.returncode == 0, answers_down.stdout + answers_down.stderr
         down = _run_cli("patch", str(AI_DOWN), "--apply", database_url=url)
         assert down.returncode == 0, down.stdout + down.stderr
         done = _run_cli("patch", str(AI_PATCH), "--apply", database_url=url)
@@ -1284,6 +1287,8 @@ def test_the_ai_patch_matches_a_fresh_build_seeds_the_policy_and_its_down_patch_
         cur.execute("UPDATE ai_policy SET default_grant = NULL")  # what 2026-12-02_ai_hkd_policy.sql did
         retired = _run_cli("patch", str(RETIRED_PATCH), "--apply", database_url=url)  # 2026-12-03
         assert retired.returncode == 0, retired.stdout + retired.stderr
+        answers = _run_cli("patch", str(AI_READ_ANSWER_PATCH), "--apply", database_url=url)  # 2026-12-23
+        assert answers.returncode == 0, answers.stdout + answers.stderr
         got = _catalogue(conn)
         diff = {k: (expected[k] - got[k], got[k] - expected[k]) for k in expected if expected[k] != got[k]}
         assert not diff, diff
@@ -3508,6 +3513,94 @@ def test_the_chart_patch_replaces_the_starter_chart_with_the_14_dec_chart():
 #: The first patch day that has a migration (the user, 2026-12-22: "migration and sql"). Every
 #: patch from this day on is run by a numbered migration as well as kept as its .sql file.
 MIGRATIONS_FROM = "2026-12-21"
+AI_READ_ANSWER_PATCH = ROOT / "minty_db" / "schema" / "patches" / "2026-12-23_ai_read_answer.sql"
+AI_READ_ANSWER_DOWN = ROOT / "minty_db" / "schema" / "patches" / "2026-12-23_ai_read_answer_down.sql"
+
+
+@postgres_only
+def test_the_ai_read_answer_patch_matches_a_fresh_build_and_links_one_reading_per_record():
+    """2026-12-23 (the user): what the AI answered and what the person saved. Down then up lands on
+    a fresh build; one answer per read and one reading per expense line; an expense line only on a
+    petty_cash answer; submitted and submitted_at together; a second run stops at its guard; the
+    rows go with the read and the company, and a deleted line only unlinks."""
+    import json
+    import uuid
+
+    import psycopg
+
+    from minty_db.testing import pg
+
+    base = os.environ.get("MINTY_TEST_PG_DBNAME", "minty_test")
+    name = f"{base}_ai_read_answer"
+    try:
+        built = pg.build(name)
+        conn = pg.connect(built.uri)
+        conn.autocommit = True
+        cur = conn.cursor()
+        cur.execute("SET search_path = pettycashv3")
+        url = built.uri + "?schema=pettycashv3"
+        assert _run_cli("migrate", "--baseline", database_url=url).returncode == 0
+        expected = _catalogue(conn)
+
+        down = _run_cli("patch", str(AI_READ_ANSWER_DOWN), "--apply", database_url=url)
+        assert down.returncode == 0, down.stdout + down.stderr
+        done = _run_cli("patch", str(AI_READ_ANSWER_PATCH), "--apply", database_url=url)
+        assert done.returncode == 0 and "APPLIED" in done.stdout, done.stdout + done.stderr
+        got = _catalogue(conn)
+        diff = {k: (expected[k] - got[k], got[k] - expected[k]) for k in expected if expected[k] != got[k]}
+        assert not diff, diff
+
+        company, report, line, read, read2 = (uuid.uuid4() for _ in range(5))
+        cur.execute(
+            "INSERT INTO entities (id, name) VALUES (%s, 'Reader Co')",
+            (company,),
+        )
+        cur.execute(
+            "INSERT INTO report (id, entity_id, transaction_date) VALUES (%s, %s, '2026-12-23')",
+            (report, company),
+        )
+        cur.execute("INSERT INTO report_expense (id, report_id, amount) VALUES (%s, %s, 10)", (line, report))
+        for r in (read, read2):
+            cur.execute("INSERT INTO ai_read (id, entity_id, module) VALUES (%s, %s, 'petty_cash')", (r, company))
+        answer = json.dumps({"amount": {"value": "12.00"}})
+        row = "INSERT INTO ai_read_answer (ai_read_id, entity_id, module, answer) VALUES (%s, %s, %s, %s)"
+        cur.execute(row, (read, company, "petty_cash", answer))
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            cur.execute(row, (read, company, "petty_cash", answer))
+        cur.execute(row, (read2, company, "petty_cash", answer))
+
+        with pytest.raises(psycopg.errors.CheckViolation):  # submitted without submitted_at
+            cur.execute("UPDATE ai_read_answer SET submitted = '{}' WHERE ai_read_id = %s", (read,))
+        cur.execute(
+            "UPDATE ai_read_answer SET report_expense_id = %s, submitted = %s, submitted_at = now() "
+            "WHERE ai_read_id = %s",
+            (line, json.dumps({"amount": {"value": "10.00"}}), read),
+        )
+        with pytest.raises(psycopg.errors.UniqueViolation):  # one reading per line
+            cur.execute("UPDATE ai_read_answer SET report_expense_id = %s WHERE ai_read_id = %s", (line, read2))
+        with pytest.raises(psycopg.errors.CheckViolation):  # a line is a petty_cash record
+            cur.execute("UPDATE ai_read_answer SET module = 'payment_request' WHERE ai_read_id = %s", (read,))
+
+        again = _run_cli("patch", str(AI_READ_ANSWER_PATCH), "--apply", database_url=url)
+        assert again.returncode != 0  # the guard
+
+        cur.execute("DELETE FROM report_expense WHERE id = %s", (line,))
+        cur.execute(
+            "SELECT report_expense_id, submitted IS NOT NULL FROM ai_read_answer WHERE ai_read_id = %s", (read,)
+        )
+        assert cur.fetchone() == (None, True)
+        cur.execute("DELETE FROM ai_read WHERE id = %s", (read2,))
+        cur.execute("SELECT count(*) FROM ai_read_answer")
+        assert cur.fetchone() == (1,)
+        cur.execute("DELETE FROM report WHERE id = %s", (report,))
+        cur.execute("DELETE FROM entities WHERE id = %s", (company,))
+        cur.execute("SELECT count(*) FROM ai_read_answer")
+        assert cur.fetchone() == (0,)
+        conn.close()
+    finally:
+        pg.drop_database(name)
+
+
 PATCHES = ROOT / "minty_db" / "schema" / "patches"
 
 
@@ -3577,6 +3670,7 @@ def test_migrate_brings_a_database_at_0001_up_to_a_fresh_build_and_skips_what_it
         cur = conn.cursor()
         cur.execute("SET search_path TO pettycashv3")
         for down in (
+            "2026-12-23_ai_read_answer",
             "2026-12-22_ui_event",
             "2026-12-21_business_type_required",
             "2026-12-21_notice_dismissal",

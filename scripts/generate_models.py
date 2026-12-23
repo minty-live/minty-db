@@ -106,6 +106,9 @@ PARTIAL_UNIQUE = {
     # one AI trial per company, ever; one period grant per billing period (the user, 2026-11-27)
     "uq_ai_grant_one_trial": ("((source)::text = 'trial'::text)", 'models.Q(source="trial")'),
     "uq_ai_grant_cycle": ("((source)::text = 'cycle'::text)", 'models.Q(source="cycle")'),
+    # one AI reading per expense line / bill (the user, 2026-12-23)
+    "uq_aira_expense": ("(report_expense_id IS NOT NULL)", "models.Q(report_expense__isnull=False)"),
+    "uq_aira_bill": ("(bill_id IS NOT NULL)", "models.Q(bill__isnull=False)"),
 }
 
 # Unique indexes only the database enforces, by name: the model carries no constraint for them.
