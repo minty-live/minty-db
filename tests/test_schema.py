@@ -3616,7 +3616,8 @@ def test_migrate_brings_a_database_at_0001_up_to_a_fresh_build_and_skips_what_it
 def test_a_database_that_ran_the_eight_first_migrations_counts_the_squashed_0002_as_applied():
     """Local `postgres` and prestaging ran 0002-0009 as first written before they were squashed
     into one 0002 (the user, 2026-12-22): its ``replaces`` makes Django count it as applied there
-    (``status`` shows ``[-]``), and ``migrate`` runs nothing, only records it under its new name."""
+    (``status`` shows ``[-]``), and ``migrate`` does not run it, only records it under its new name
+    (it runs what comes after it: 0003_seed_catalogue)."""
     import importlib
 
     from minty_db.testing import pg
@@ -3638,7 +3639,8 @@ def test_a_database_that_ran_the_eight_first_migrations_counts_the_squashed_0002
         conn.close()
         assert "[-] 0002_release_2026_12_23" in _run_cli("status", database_url=url).stdout
         again = _run_cli("migrate", database_url=url)
-        assert again.returncode == 0 and "No migrations to apply" in again.stdout, again.stdout + again.stderr
+        assert again.returncode == 0, again.stdout + again.stderr
+        assert "Applying minty_db.0002_release_2026_12_23" not in again.stdout, again.stdout
         assert "[X] 0002_release_2026_12_23" in _run_cli("status", database_url=url).stdout
     finally:
         pg.drop_database(name)

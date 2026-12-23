@@ -15,6 +15,7 @@ Phase 0 of the Flask retirement plan (2026-10-30). This package replaces the fou
 | `migrate` builds a fresh database, and refuses then baselines an existing one | `test_migrate_builds_a_fresh_database_and_baselines_an_existing_one` |
 | Every patch from 2026-12-21 on is run by exactly one migration | `test_every_patch_since_the_migrations_began_has_a_migration` |
 | `migrate` brings a database at `0001` (production on 22 Dec) level with a fresh build, and records a patch a database already has without running it | `test_migrate_brings_a_database_at_0001_up_to_a_fresh_build_and_skips_what_it_has` |
+| A cold start works from minty-db alone: `migrate` on an empty database builds the schema and seeds it (0003 runs `seed_catalogue.sql`) with every reference row production has, into whichever schema it is given; the file's starter chart equals the chart patch's; running the file again changes nothing | `tests/test_cold_start.py` (3 tests) |
 
 CI runs everything twice: on SQLite, and on Postgres 15 built from the packaged schema file.
 
@@ -212,6 +213,16 @@ v0.11 (needs this tag pushed). Old code ignores the columns. Pinned by
 `2026-11-10_bill_contact_ids.sql` (a DATA repair, no schema change; owner: "fix it"): the v2->v3 load wrote Xero's ContactID into `bill.contact_id`, which names a `xero_contact_sync` row, so loaded bills opened with no supplier picked. Each such bill is linked by the Xero id in its company, else by the supplier's name (case and spaces ignored), else to a restored supplier row; a bill of a company that no longer exists is left (no row can be made for it). Re-runnable; the before/after SELECTs are the report. Applied 2026-11-10 on local `postgres` only (snapshot `backups/pg/postgres_prebillcontacts20261110.dump`): 1,548 of 1,550 linked, the 2 left belong to the companies deleted on 2026-11-09 (Minty's SWITCH 2c-0). Minty's load runs the same statements at the end of 03 (`gen.py` `BILL_CONTACTS`, check R14; rehearsed ALL GREEN). Pinned by `test_the_bill_contact_repair_links_each_bill_to_a_supplier_row`.
 
 `pettycashv3` (and local `postgres`) also hold `sessions`, Flask-Session's table. It is outside the schema file and has no model; it goes with Flask's session cutover.
+
+## A cold start (the user, 2026-12-23)
+
+An empty database becomes a usable one in one step, with nothing from another database:
+
+    python -m minty_db migrate                                   # DATABASE_URL = the empty database, ?schema=...
+
+`0001` builds the schema from the file, `0002` runs the 23 Dec patches (each schema patch is recorded without running, as the file already has it), and `0003_seed_catalogue` runs `seed_catalogue.sql` (`operations.RunSeedFile`, into the schema `migrate` was given: each `pettycashv3.` in the file becomes it). `seed_catalogue.sql` is the ONE seed file (the user, 2026-12-23: everything in one place), and still runs by hand (`psql "$URL" -v ON_ERROR_STOP=1 -f minty_db/schema/seed_catalogue.sql`): 168 currencies (4 active), 249 countries (206 offered), 37 cash denominations (HKD, USD, SGD, KRW), the 6 roles, the 2 modules (both `is_active = false`, as in production: it means offered, and nothing filters on it), Minty's 14 sales methods, the 14 Dec starter chart (`account_template`, 242 rows), the 3 plans, `billing_policy` and `ai_policy`. The reference rows were copied from production on 2026-12-23 with production's ids; foreign keys go by natural key, and every insert is `ON CONFLICT DO NOTHING`, so the file never overwrites a row a database already has. The chart is ALSO patch `2026-12-23_account_template_14dec.sql` (same ids; it replaced the old chart on databases that had one): a chart change changes both, or `test_the_seed_files_chart_is_the_chart_patchs_chart` fails. Checked 2026-12-23: a cold start equals production's reference rows value for value. Everything else starts empty: the first super admin is a sign-up whose `system_role` is set to `superadmin` by hand. Before 2026-12-23 the file held only HKD and the catalogue, and the full lists existed only in databases.
+
+**`0003` on databases that have the rows:** production, prestaging and local `postgres` are at `0002`, so their next `migrate` runs `0003`; it inserts nothing where the rows are already there (production's equalled the file on 2026-12-23), but it is a production step like any migration: with the next release, on the owner's yes. A seed row deleted on purpose before then would come back. NOT on Supabase `pettycashv3` or prestaging yet.
 
 ## The 23 Dec 2026 release: live's Supabase `pettycashv3`
 

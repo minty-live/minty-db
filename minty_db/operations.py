@@ -1,11 +1,12 @@
-"""The migration operations: building the schema from the reviewed SQL file (0001), and running one
-of the hand-run patches in minty_db/schema/patches/ (0002 on)."""
+"""The migration operations: building the schema from the reviewed SQL file (0001), running one
+of the hand-run patches in minty_db/schema/patches/ (0002 on), and seeding from seed_catalogue.sql
+(0003)."""
 
 import os
 
 from django.db.migrations.operations.base import Operation
 
-from minty_db import BUILT_SCHEMA, DEFAULT_SCHEMA, PATCHES_DIR, SCHEMA_SQL
+from minty_db import BUILT_SCHEMA, CATALOGUE_SQL, DEFAULT_SCHEMA, PATCHES_DIR, SCHEMA_SQL
 
 
 class RunSchemaFile(Operation):
@@ -106,3 +107,38 @@ class RunPatch(Operation):
 
     def describe(self):
         return f"Run patches/{self.patch}"
+
+
+class RunSeedFile(Operation):
+    """Run ``seed_catalogue.sql``, the one seed file (the user, 2026-12-23), into ``MINTY_DB_SCHEMA``.
+
+    The file names ``pettycashv3`` (it is also run by hand with psql); for another schema each
+    ``pettycashv3.`` becomes that schema. Every insert is ON CONFLICT DO NOTHING, so on a database
+    that already has the rows (production, prestaging, local copies) it changes nothing. The file
+    commits its own transaction, so the migration is not atomic. No state change; no way back (a
+    seed row may by then be used by a company). Postgres only; the APIs never run minty_db's
+    migrations.
+    """
+
+    reversible = False
+    reduces_to_sql = False
+
+    def state_forwards(self, app_label, state):
+        pass
+
+    def database_forwards(self, app_label, schema_editor, from_state, to_state):
+        connection = schema_editor.connection
+        if connection.vendor != "postgresql":
+            raise RuntimeError("seed_catalogue.sql is Postgres SQL")
+        schema = os.environ.get("MINTY_DB_SCHEMA", DEFAULT_SCHEMA)
+        sql = CATALOGUE_SQL.read_text(encoding="utf-8")
+        if schema != DEFAULT_SCHEMA:
+            sql = sql.replace(f"{DEFAULT_SCHEMA}.", f'"{schema}".')
+        with connection.cursor() as cur:
+            cur.execute(sql)
+
+    def database_backwards(self, app_label, schema_editor, from_state, to_state):
+        raise NotImplementedError("the seed is never taken back: its rows may be in use")
+
+    def describe(self):
+        return "Run schema/seed_catalogue.sql"
