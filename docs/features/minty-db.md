@@ -215,7 +215,9 @@ v0.11 (needs this tag pushed). Old code ignores the columns. Pinned by
 
 ## The 23 Dec 2026 release: live's Supabase `pettycashv3`
 
-Production is the one database still on the 21 Dec state (prestaging's and local `postgres` have everything below). One migration, `0002_release_2026_12_23`, runs its eight patches in order; `DATABASE_URL` = production's (`.env.live`, `?schema=pettycashv3`), on the owner's yes, BEFORE the production APIs are deployed:
+**DONE 2026-12-23 09:31 HKT (the owner's yes):** backup `Documents\Minty-supabase-backups\supabase-pettycashv3-20261223-092624.dump`, the dry runs read (133 Auto Fill accounts moved in 6 companies, Olive & Vine's 6901 / 6902 to 6913 / 6914, 10 kept), `migrate` OK, `status` 0001 + 0002 `[X]`, `backfill_suspended` found nothing; the schema = prestaging's (local `postgres` differs only in one restored NOT NULL constraint's name). Rehearsed first on `Downloads\PROD12232026.backup` restored as local `prod_20261223`. Every database now has 0002. The checklist as it was run:
+
+Production was the one database still on the 21 Dec state (prestaging's and local `postgres` have everything below). One migration, `0002_release_2026_12_23`, runs its eight patches in order; `DATABASE_URL` = production's (`.env.live`, `?schema=pettycashv3`), on the owner's yes, BEFORE the production APIs are deployed:
 
 1. `python -m minty_db status`: 0001 `[X]`, `0002_release_2026_12_23` `[ ]`.
 2. Dry runs, reading each report: `python -m minty_db patch <file>` for the two data patches, `2026-12-23_account_template_14dec.sql` (the 14 Dec starter chart) and `2026-12-21_coa_14dec_renumber.sql` (existing companies' Auto Fill accounts to the new codes; Olive & Vine's own 6901 / 6902 move to 6913 / 6914 - read its moves and "kept (no match)" rows).
