@@ -3601,6 +3601,56 @@ def test_the_ai_read_answer_patch_matches_a_fresh_build_and_links_one_reading_pe
         pg.drop_database(name)
 
 
+XERO_RATE_BUDGET_PATCH = ROOT / "minty_db" / "schema" / "patches" / "2026-12-24_xero_rate_budget.sql"
+XERO_RATE_BUDGET_DOWN = ROOT / "minty_db" / "schema" / "patches" / "2026-12-24_xero_rate_budget_down.sql"
+
+
+@postgres_only
+def test_the_xero_rate_budget_patch_matches_a_fresh_build_and_keeps_one_row_per_organisation():
+    """2026-12-24 (the user): one shared Xero call budget per organisation. Down then up lands on a
+    fresh build; one row per organisation; tokens never below zero; a second run stops at its
+    guard."""
+    import uuid
+
+    import psycopg
+
+    from minty_db.testing import pg
+
+    base = os.environ.get("MINTY_TEST_PG_DBNAME", "minty_test")
+    name = f"{base}_xero_rate_budget"
+    try:
+        built = pg.build(name)
+        conn = pg.connect(built.uri)
+        conn.autocommit = True
+        cur = conn.cursor()
+        cur.execute("SET search_path = pettycashv3")
+        url = built.uri + "?schema=pettycashv3"
+        assert _run_cli("migrate", "--baseline", database_url=url).returncode == 0
+        expected = _catalogue(conn)
+
+        down = _run_cli("patch", str(XERO_RATE_BUDGET_DOWN), "--apply", database_url=url)
+        assert down.returncode == 0, down.stdout + down.stderr
+        done = _run_cli("patch", str(XERO_RATE_BUDGET_PATCH), "--apply", database_url=url)
+        assert done.returncode == 0 and "APPLIED" in done.stdout, done.stdout + done.stderr
+        got = _catalogue(conn)
+        diff = {k: (expected[k] - got[k], got[k] - expected[k]) for k in expected if expected[k] != got[k]}
+        assert not diff, diff
+
+        org = uuid.uuid4()
+        row = "INSERT INTO xero_rate_budget (xero_org_id, tokens, refilled_at) VALUES (%s, %s, now())"
+        cur.execute(row, (org, 9.5))
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            cur.execute(row, (org, 1))
+        with pytest.raises(psycopg.errors.CheckViolation):
+            cur.execute("UPDATE xero_rate_budget SET tokens = -0.001 WHERE xero_org_id = %s", (org,))
+
+        again = _run_cli("patch", str(XERO_RATE_BUDGET_PATCH), "--apply", database_url=url)
+        assert again.returncode != 0  # the guard
+        conn.close()
+    finally:
+        pg.drop_database(name)
+
+
 PATCHES = ROOT / "minty_db" / "schema" / "patches"
 
 
@@ -3670,6 +3720,7 @@ def test_migrate_brings_a_database_at_0001_up_to_a_fresh_build_and_skips_what_it
         cur = conn.cursor()
         cur.execute("SET search_path TO pettycashv3")
         for down in (
+            "2026-12-24_xero_rate_budget",
             "2026-12-23_ai_read_answer",
             "2026-12-22_ui_event",
             "2026-12-21_business_type_required",

@@ -1530,6 +1530,15 @@ class XeroContactSync(UpdatedAtMixin):
         ]
 
 
+class XeroRateBudget(models.Model):
+    xero_org_id = models.UUIDField(primary_key=True)
+    tokens = models.DecimalField(max_digits=8, decimal_places=3)
+    refilled_at = models.DateTimeField()
+
+    class Meta:
+        db_table = 'xero_rate_budget'
+
+
 class XeroReportSync(UpdatedAtMixin):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4)
     report = models.OneToOneField('Report', models.CASCADE, db_constraint=False, related_name='+')

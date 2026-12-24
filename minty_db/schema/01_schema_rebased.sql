@@ -3841,4 +3841,19 @@ CREATE INDEX idx_aira_entity_created ON ai_read_answer (entity_id, created_at);
 CREATE UNIQUE INDEX uq_aira_expense ON ai_read_answer (report_expense_id) WHERE report_expense_id IS NOT NULL;
 CREATE UNIQUE INDEX uq_aira_bill    ON ai_read_answer (bill_id) WHERE bill_id IS NOT NULL;
 
+-- xero_rate_budget (2026-12-24; v0.41, the user): one shared budget per Xero organisation for every
+-- Minty service and worker that calls Xero (Xero allows 60 calls a minute and 5 at once per
+-- organisation, across all of Minty's Xero app). A token bucket: tokens left and when they were last
+-- refilled; minty_shared.django.xero_gate takes one token before each call (its own short autocommit
+-- statement) and waits when none is left. Keyed by Xero's organisation id, no foreign key: one
+-- organisation can sit behind several companies. Holds no company data; a missing row is a full
+-- budget, so rows may be deleted at any time.
+CREATE TABLE xero_rate_budget (
+  xero_org_id UUID          NOT NULL,
+  tokens      NUMERIC(8,3)  NOT NULL,
+  refilled_at TIMESTAMPTZ   NOT NULL,
+  CONSTRAINT xero_rate_budget_pkey PRIMARY KEY (xero_org_id),
+  CONSTRAINT ck_xrb_tokens CHECK (tokens >= 0)
+);
+
 RESET search_path;
