@@ -33,7 +33,7 @@
 -- one step:
 --
 --     python -m minty_db migrate        # on an EMPTY database: builds the schema, runs every
---                                       # migration; 0003_seed_catalogue runs THIS file
+--                                       # migration; 0003_release_next runs THIS file
 --
 -- It also runs by hand (the psql line above), for a database whose migrations are already done.
 -- Pinned by tests/test_cold_start.py. The ids of the reference rows are production's, so a cold

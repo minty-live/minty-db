@@ -1,5 +1,5 @@
 """A cold start (the user, 2026-12-23): an empty database becomes a usable one with minty-db alone.
-``migrate`` builds the schema, runs every migration and, in 0003_seed_catalogue, seeds it from
+``migrate`` builds the schema, runs every migration and, in 0003_release_next, seeds it from
 seed_catalogue.sql, the one seed file: currencies, countries, cash denominations, roles, modules,
 Minty's sales methods, the starter chart, the plans, the billing policy and the AI policy. The file
 also runs by hand, and a second run changes nothing."""
@@ -72,7 +72,7 @@ def test_a_cold_start_needs_only_migrate():
         out = _run_cli("migrate", database_url=url)
         assert out.returncode == 0, out.stdout + out.stderr
         status = _run_cli("status", database_url=url).stdout
-        for migration in ("0001_initial", "0002_release_2026_12_23", "0003_seed_catalogue"):
+        for migration in ("0001_initial", "0002_release_2026_12_23", "0003_release_next"):
             assert f"[X] {migration}" in status, status
 
         conn = pg.connect(uri)

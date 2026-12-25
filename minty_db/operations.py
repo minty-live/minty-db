@@ -1,6 +1,6 @@
 """The migration operations: building the schema from the reviewed SQL file (0001), running one
 of the hand-run patches in minty_db/schema/patches/ (0002 on), and seeding from seed_catalogue.sql
-(0003)."""
+(0003_release_next)."""
 
 import os
 

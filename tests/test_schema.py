@@ -428,6 +428,9 @@ def test_the_xero_optional_patch_matches_a_fresh_build_and_its_down_patch_revers
         # 2026-12-09 (v0.28) came after this patch: back before it first, forward again at the end
         many = _run_cli("patch", str(MANY_DOWN), "--apply", database_url=url)
         assert many.returncode == 0, many.stdout + many.stderr
+        # 2026-12-24's xero_contact_org_link hangs on EXPAND's uq_contact_id_entity: back before it too
+        links = _run_cli("patch", str(XCOL_DOWN), "--apply", database_url=url)
+        assert links.returncode == 0, links.stdout + links.stderr
 
         # 2026-11-24's contact_match_draft hangs on EXPAND's xero_contact: it goes first, as a database
         # this old never had it
@@ -470,6 +473,8 @@ def test_the_xero_optional_patch_matches_a_fresh_build_and_its_down_patch_revers
         for patch in (BUSINESS_TYPE_OTHER, BUSINESS_TYPE_REQUIRED):  # 2026-12-21 (v0.37)
             typed = _run_cli("patch", str(patch), "--apply", database_url=url)
             assert typed.returncode == 0, typed.stdout + typed.stderr
+        links = _run_cli("patch", str(XCOL_PATCH), "--apply", database_url=url)  # 2026-12-24 (v0.42)
+        assert links.returncode == 0, links.stdout + links.stderr
         got = _catalogue(conn)
         diff = {k: (expected[k] - got[k], got[k] - expected[k]) for k in expected if expected[k] != got[k]}
         assert not diff, diff  # (only in a fresh build, only after the patch)
@@ -3651,6 +3656,109 @@ def test_the_xero_rate_budget_patch_matches_a_fresh_build_and_keeps_one_row_per_
         pg.drop_database(name)
 
 
+XCOL_PATCH = ROOT / "minty_db" / "schema" / "patches" / "2026-12-24_xero_contact_org_link.sql"
+XCOL_DOWN = ROOT / "minty_db" / "schema" / "patches" / "2026-12-24_xero_contact_org_link_down.sql"
+
+
+@postgres_only
+def test_the_xero_contact_org_link_patch_backfills_and_the_trigger_keeps_each_organisations_link():
+    """2026-12-24 (the user; Lazy Sunday's copies): each contact's Xero link per organisation. Down
+    then up lands on a fresh build and backfills the links contacts hold now and the latest one each
+    organisation change let go of (never for a merged contact); then the trigger records each new
+    link, keeps it when the contact clears its id, moves it when another contact takes that Xero
+    contact, and a second run stops at its guard."""
+    import uuid
+
+    from minty_db.testing import pg
+
+    base = os.environ.get("MINTY_TEST_PG_DBNAME", "minty_test")
+    name = f"{base}_xcol"
+    try:
+        built = pg.build(name)
+        conn = pg.connect(built.uri)
+        conn.autocommit = True
+        cur = conn.cursor()
+        cur.execute("SET search_path = pettycashv3")
+        url = built.uri + "?schema=pettycashv3"
+        assert _run_cli("migrate", "--baseline", database_url=url).returncode == 0
+        expected = _catalogue(conn)
+
+        down = _run_cli("patch", str(XCOL_DOWN), "--apply", database_url=url)
+        assert down.returncode == 0, down.stdout + down.stderr
+        entity, org_a, org_b = uuid.uuid4(), str(uuid.uuid4()), str(uuid.uuid4())
+        cur.execute("INSERT INTO entities (id, name) VALUES (%s, 'Lazy Sunday')", (entity,))
+        linked, let_go, merged, survivor = (uuid.uuid4() for _ in range(4))
+        guid = {k: str(uuid.uuid4()) for k in ("linked", "let_go", "merged", "survivor")}
+        contact = (
+            "INSERT INTO xero_contact_sync (id, entity_id, xero_contact_id, xero_org_id, name) "
+            "VALUES (%s, %s, %s, %s, %s)"
+        )
+        cur.execute(contact, (linked, entity, guid["linked"], org_b, "Tung Ngar"))
+        cur.execute(contact, (let_go, entity, None, None, "Telus"))
+        cur.execute(contact, (survivor, entity, guid["survivor"], org_b, "Shop"))
+        cur.execute(contact, (merged, entity, None, None, "Shop "))
+        cur.execute(
+            "UPDATE xero_contact_sync SET record_status = 'archived', merged_into_id = %s WHERE id = %s",
+            (survivor, merged),
+        )
+        log = (
+            "INSERT INTO contact_change_log (entity_id, contact_id, batch_id, kind, xero_org_id, xero_guid, "
+            "changed_at) VALUES (%s, %s, %s, 'unlinked', %s, %s, %s)"
+        )
+        cur.execute(log, (entity, let_go, uuid.uuid4(), org_a, str(uuid.uuid4()), "2026-12-01"))
+        cur.execute(log, (entity, let_go, uuid.uuid4(), org_a, guid["let_go"], "2026-12-16"))  # the latest wins
+        cur.execute(log, (entity, merged, uuid.uuid4(), org_a, guid["merged"], "2026-12-16"))
+
+        done = _run_cli("patch", str(XCOL_PATCH), "--apply", database_url=url)
+        assert done.returncode == 0 and "APPLIED" in done.stdout, done.stdout + done.stderr
+        got = _catalogue(conn)
+        diff = {k: (expected[k] - got[k], got[k] - expected[k]) for k in expected if expected[k] != got[k]}
+        assert not diff, diff
+
+        def links():
+            cur.execute("SELECT contact_id, xero_org_id, xero_contact_id FROM xero_contact_org_link")
+            return set(cur.fetchall())
+
+        assert links() == {
+            (linked, org_b, guid["linked"]),
+            (survivor, org_b, guid["survivor"]),
+            (let_go, org_a, guid["let_go"]),
+        }
+
+        # an organisation change lets go of the id: the link stays; the next organisation adds its own
+        cur.execute("UPDATE xero_contact_sync SET xero_contact_id = NULL, xero_org_id = NULL WHERE id = %s", (linked,))
+        assert (linked, org_b, guid["linked"]) in links()
+        new_guid = str(uuid.uuid4())
+        cur.execute(
+            "UPDATE xero_contact_sync SET xero_contact_id = %s, xero_org_id = %s WHERE id = %s",
+            (new_guid, org_a, linked),
+        )
+        assert {(linked, org_b, guid["linked"]), (linked, org_a, new_guid)} <= links()
+
+        # another contact takes that Xero contact in that organisation: the link moves to it
+        cur.execute("UPDATE xero_contact_sync SET xero_contact_id = NULL, xero_org_id = NULL WHERE id = %s", (linked,))
+        cur.execute(
+            "UPDATE xero_contact_sync SET xero_contact_id = %s, xero_org_id = %s WHERE id = %s",
+            (new_guid, org_a, let_go),
+        )
+        got_links = links()
+        assert (let_go, org_a, new_guid) in got_links and (linked, org_a, new_guid) not in got_links
+        assert (let_go, org_a, guid["let_go"]) not in got_links  # one link per contact and organisation
+
+        # a contact made linked records it too; deleting a contact takes its links
+        made = uuid.uuid4()
+        cur.execute(contact, (made, entity, str(uuid.uuid4()), org_a, "New"))
+        assert any(c == made for c, _o, _x in links())
+        cur.execute("DELETE FROM xero_contact_sync WHERE id = %s", (made,))
+        assert not any(c == made for c, _o, _x in links())
+
+        again = _run_cli("patch", str(XCOL_PATCH), "--apply", database_url=url)
+        assert again.returncode != 0  # the guard
+        conn.close()
+    finally:
+        pg.drop_database(name)
+
+
 PATCHES = ROOT / "minty_db" / "schema" / "patches"
 
 
@@ -3720,6 +3828,7 @@ def test_migrate_brings_a_database_at_0001_up_to_a_fresh_build_and_skips_what_it
         cur = conn.cursor()
         cur.execute("SET search_path TO pettycashv3")
         for down in (
+            "2026-12-24_xero_contact_org_link",
             "2026-12-24_xero_rate_budget",
             "2026-12-23_ai_read_answer",
             "2026-12-22_ui_event",
@@ -3762,7 +3871,7 @@ def test_a_database_that_ran_the_eight_first_migrations_counts_the_squashed_0002
     """Local `postgres` and prestaging ran 0002-0009 as first written before they were squashed
     into one 0002 (the user, 2026-12-22): its ``replaces`` makes Django count it as applied there
     (``status`` shows ``[-]``), and ``migrate`` does not run it, only records it under its new name
-    (it runs what comes after it: 0003_seed_catalogue)."""
+    (it runs what comes after it: 0003_release_next)."""
     import importlib
 
     from minty_db.testing import pg
@@ -3787,5 +3896,48 @@ def test_a_database_that_ran_the_eight_first_migrations_counts_the_squashed_0002
         assert again.returncode == 0, again.stdout + again.stderr
         assert "Applying minty_db.0002_release_2026_12_23" not in again.stdout, again.stdout
         assert "[X] 0002_release_2026_12_23" in _run_cli("status", database_url=url).stdout
+    finally:
+        pg.drop_database(name)
+
+
+@postgres_only
+def test_a_database_that_ran_0003_to_0005_counts_the_squashed_0003_as_applied():
+    """0003_seed_catalogue, 0004_ai_read_answer and 0005_xero_rate_budget were squashed into
+    0003_release_next (the user, 2026-12-24): a database that recorded the three counts it as
+    applied and ``migrate`` only records it; one at 0002 runs it whole (the patches skip where their
+    table exists)."""
+    import importlib
+
+    from minty_db.testing import pg
+
+    squashed = importlib.import_module("minty_db.migrations.0003_release_next").Migration
+    assert [n for _, n in squashed.replaces] == [
+        "0003_seed_catalogue",
+        "0004_ai_read_answer",
+        "0005_xero_rate_budget",
+    ]
+    base = os.environ.get("MINTY_TEST_PG_DBNAME", "minty_test")
+    name = f"{base}_mig_squash3"
+    try:
+        built = pg.build(name)
+        url = built.uri + "?schema=pettycashv3"
+        assert _run_cli("migrate", "--baseline", database_url=url).returncode == 0
+        conn = pg.connect(built.uri)
+        conn.autocommit = True
+        cur = conn.cursor()
+        cur.execute(
+            "INSERT INTO pettycashv3.django_migrations (app, name, applied) VALUES ('minty_db', %s, now())",
+            ("0002_release_2026_12_23",),
+        )
+        for app, old in squashed.replaces:
+            cur.execute(
+                "INSERT INTO pettycashv3.django_migrations (app, name, applied) VALUES (%s, %s, now())", (app, old)
+            )
+        conn.close()
+        assert "[-] 0003_release_next" in _run_cli("status", database_url=url).stdout
+        again = _run_cli("migrate", database_url=url)
+        assert again.returncode == 0, again.stdout + again.stderr
+        assert "Applying minty_db.0003_release_next" not in again.stdout, again.stdout
+        assert "[X] 0003_release_next" in _run_cli("status", database_url=url).stdout
     finally:
         pg.drop_database(name)

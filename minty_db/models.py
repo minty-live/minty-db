@@ -1503,6 +1503,22 @@ class XeroContact(models.Model):
         ]
 
 
+class XeroContactOrgLink(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4)
+    entity = models.ForeignKey('Entity', models.CASCADE, db_constraint=False, related_name='+')
+    contact = models.ForeignKey('XeroContactSync', models.CASCADE, db_constraint=False, related_name='+')
+    xero_org_id = models.CharField(max_length=36)
+    xero_contact_id = models.CharField(max_length=36)
+    linked_at = models.DateTimeField(db_default=Now())
+
+    class Meta:
+        db_table = 'xero_contact_org_link'
+        constraints = [
+            models.UniqueConstraint(fields=['contact', 'xero_org_id'], name='uq_xcol_contact_org'),
+            models.UniqueConstraint(fields=['entity', 'xero_org_id', 'xero_contact_id'], name='uq_xcol_org_xero_contact'),
+        ]
+
+
 class XeroContactSync(UpdatedAtMixin):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4)
     entity = models.ForeignKey('Entity', models.CASCADE, db_constraint=False, related_name='+', null=True, blank=True)
